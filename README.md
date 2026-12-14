@@ -1,1 +1,99 @@
 # hermes-zulip
+
+A [Zulip](https://zulip.com) platform plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent).
+It connects a Zulip bot to the Hermes gateway: the agent answers direct messages and @-mentions, and
+replies in the same topic.
+
+This is an independent project. It is not affiliated with, endorsed by, or supported by Nous Research
+or Zulip.
+
+It uses only the Python standard library, so it needs nothing installed beyond Hermes. It was written
+against Hermes v1.0.4.
+
+## Install
+
+The plugin is the `zulip/` directory. Hermes installs a plugin from a git subdirectory, so either form works:
+
+```sh
+hermes plugins install directionless/hermes-zulip/zulip
+hermes plugins install directionless/hermes-zulip#zulip
+```
+
+Then enable it, with `hermes plugins enable zulip` or by listing it in `config.yaml`:
+
+```yaml
+plugins:
+  enabled: [zulip]
+```
+
+Hermes loads user-installed platform plugins only when they are enabled.
+
+### As an image
+
+Each release is also published as a `FROM scratch` image whose root is the plugin folder:
+`ghcr.io/directionless/hermes-zulip:<version>`. Mount it as a Kubernetes
+[image volume](https://kubernetes.io/docs/tasks/configure-pod-container/image-volumes/) at
+`$HERMES_HOME/plugins/zulip`, read-only:
+
+```yaml
+volumes:
+  - name: zulip-plugin
+    image:
+      reference: ghcr.io/directionless/hermes-zulip:0.1.0
+      pullPolicy: IfNotPresent
+containers:
+  - name: hermes
+    volumeMounts:
+      - name: zulip-plugin
+        mountPath: /data/hermes/plugins/zulip   # $HERMES_HOME/plugins/zulip
+        readOnly: true
+```
+
+Pin by digest if you can. You still need `plugins.enabled: [zulip]`.
+
+## Configuration
+
+Create a bot in Zulip (a generic bot is fine), subscribe it to the channels it should answer in, and set:
+
+| Variable | |
+| --- | --- |
+| `ZULIP_SITE` | Required. The server's URL, for example `https://chat.example.com`. |
+| `ZULIP_EMAIL` | Required. The bot's email address. |
+| `ZULIP_API_KEY` | Required. The bot's API key. |
+| `ZULIP_API_URL` | Optional. Where to connect, if not `ZULIP_SITE`. When it differs, every request carries `Host:` set to `ZULIP_SITE`'s host, so a client can reach Zulip through an internal address (for example a Kubernetes Service) while Zulip still sees its public name. |
+
+## Behaviour
+
+- It answers direct messages sent to the bot, and channel messages that @-mention it
+  (`@**Bot Name**`). It ignores its own messages and channel messages without a mention. A silent
+  mention (`@_**Bot Name**`) and `@**all**` do not count.
+- A reply goes to the same topic, or to the same direct message conversation. Topics are clipped to
+  Zulip's 60 characters, and long replies are split into several messages.
+- Each channel topic is one shared conversation (chat `stream:<channel>`, `thread_id` the topic). A
+  direct message conversation is chat `dm:<emails>`.
+- The sender's name and email go to the agent with each message.
+- Senders that are Zulip bots are marked `is_bot`, so Hermes's bot loop guard applies when two agents
+  talk to each other. The plugin reads each user's `is_bot` from `GET /users`, caches it, and refreshes
+  when it sees an unknown sender.
+- Network errors back off from 1 s doubling to 60 s. If the event queue expires, a new one is registered;
+  messages sent during the gap are not replayed. The API key never appears in logs or error messages.
+
+## Authorization
+
+The plugin does not register `allowed_users_env` or `allow_all_env`. Who may talk to the agent is
+decided by Hermes's `GATEWAY_*` settings, such as `GATEWAY_ALLOWED_USERS`. By default the gateway
+denies everyone. `GATEWAY_ALLOW_ALL_USERS=true` lets everyone on the Zulip server, including other
+bots, talk to the agent: use it only when that is what you want, for example on a private server.
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests
+```
+
+`zulip/zulipapi.py` holds all the Zulip logic and does not import Hermes. `zulip/adapter.py` is the
+glue to Hermes's `BasePlatformAdapter`; its test runs against stand-ins for Hermes's gateway modules.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

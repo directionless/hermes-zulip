@@ -1,0 +1,27 @@
+name: zulip
+label: Zulip
+kind: platform
+version: 0.1.0
+description: >
+  Zulip gateway adapter for Hermes Agent. Answers direct messages and
+  @-mentions in channels, replying in the same topic. Standard library only.
+  An independent project, not affiliated with Nous Research or Zulip.
+author: directionless
+requires_env:
+  - name: ZULIP_SITE
+    description: "Public URL of the Zulip server (e.g. https://chat.example.com)"
+    prompt: "Zulip site URL"
+    password: false
+  - name: ZULIP_EMAIL
+    description: "Email address of the Zulip bot user"
+    prompt: "Bot email"
+    password: false
+  - name: ZULIP_API_KEY
+    description: "API key of the Zulip bot user"
+    prompt: "Bot API key"
+    password: true
+optional_env:
+  - name: ZULIP_API_URL
+    description: "Where to connect, if not ZULIP_SITE (sends the Host header of ZULIP_SITE)"
+    prompt: "API URL (optional)"
+    password: false

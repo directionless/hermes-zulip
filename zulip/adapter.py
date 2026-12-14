@@ -1,0 +1,233 @@
+"""Zulip platform adapter for Hermes Agent: thin glue over zulipapi.py.
+
+Env: ZULIP_SITE, ZULIP_EMAIL, ZULIP_API_KEY, and optionally ZULIP_API_URL. Who may talk to the
+agent is left to Hermes's GATEWAY_* settings.
+
+Sessions: a channel message is chat "stream:<channel>" with the topic as thread_id (chat_type
+"thread"), so each topic is one shared conversation. A DM is chat "dm:<other emails>".
+"""
+
+import asyncio
+import contextlib
+import datetime
+import logging
+import os
+import threading
+from typing import Any, Dict, Optional
+
+from gateway.config import Platform
+from gateway.platforms.base import BasePlatformAdapter, SendResult
+from gateway.platforms.event import MessageEvent, MessageType
+
+try:
+    from . import zulipapi
+except ImportError:  # loaded outside a package (tests put the folder on sys.path)
+    import zulipapi
+
+try:
+    from gateway.platforms._shared import get_scoped_secret as _scoped_secret
+except ImportError:  # older Hermes: plain environment
+    _scoped_secret = None
+
+logger = logging.getLogger(__name__)
+
+MAX_MESSAGE = 9500  # Zulip's limit is 10000 characters
+NO_TOPIC = "(no topic)"
+
+
+def _env(name: str) -> str:
+    value = _scoped_secret(name) if _scoped_secret else os.environ.get(name)
+    return (value or "").strip()
+
+
+def _settings(config) -> Dict[str, str]:
+    extra = getattr(config, "extra", {}) or {}
+    return {
+        "site": _env("ZULIP_SITE") or str(extra.get("site", "")),
+        "email": _env("ZULIP_EMAIL") or str(extra.get("email", "")),
+        "api_url": _env("ZULIP_API_URL") or str(extra.get("api_url", "")),
+        "api_key": _env("ZULIP_API_KEY"),
+    }
+
+
+def _chunks(text: str, limit: int = MAX_MESSAGE):
+    while len(text) > limit:
+        cut = text.rfind("\n", 0, limit)
+        cut = cut if cut > limit // 2 else limit
+        yield text[:cut].rstrip()
+        text = text[cut:].lstrip("\n")
+    if text or not limit:
+        yield text
+
+
+class ZulipAdapter(BasePlatformAdapter):
+    def __init__(self, config, **kwargs):
+        super().__init__(config=config, platform=Platform("zulip"))
+        self._settings = _settings(config)
+        self._client: Optional[zulipapi.Client] = None
+        self._me_email = ""
+        self._me_name = ""
+        self._queue: Optional[asyncio.Queue] = None
+        self._consumer: Optional[asyncio.Task] = None
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    @property
+    def name(self) -> str:
+        return "Zulip"
+
+    def _fail(self, code: str, message: str, *, retryable: bool) -> bool:
+        self._set_fatal_error(code, message, retryable=retryable)
+        return False
+
+    async def connect(self, *, is_reconnect: bool = False) -> bool:
+        s = self._settings
+        if not (s["site"] and s["email"] and s["api_key"]):
+            logger.error("Zulip: ZULIP_SITE, ZULIP_EMAIL and ZULIP_API_KEY must be set")
+            return self._fail("config_missing", "ZULIP_SITE, ZULIP_EMAIL and ZULIP_API_KEY must be set",
+                              retryable=False)
+        if not self._acquire_platform_lock("zulip", f"{s['site']}:{s['email']}", f"Zulip identity {s['email']}"):
+            return False
+        client = zulipapi.Client.for_site(s["site"], s["api_url"], s["email"], s["api_key"])
+        try:
+            me = await asyncio.to_thread(client.me)
+            await asyncio.to_thread(client.register)
+        except zulipapi.ZulipError as e:
+            logger.error("Zulip: could not connect: %s", e)
+            # 4xx from Zulip (bad key, bot deactivated) will not fix itself; anything else may.
+            return self._fail("connect_failed", str(e), retryable=not (e.status and 400 <= e.status < 500))
+        self._client = client
+        self._me_email = me.get("email") or s["email"]
+        self._me_name = me.get("full_name") or ""
+        self._stop.clear()
+        self._queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def deliver(event):  # runs on the poll thread
+            loop.call_soon_threadsafe(self._queue.put_nowait, event["message"])
+
+        # A daemon thread, so a 90 s long-poll never holds up shutdown.
+        self._thread = threading.Thread(
+            target=zulipapi.run_poll_loop, args=(client, deliver, self._stop), name="zulip-poll", daemon=True)
+        self._thread.start()
+        self._consumer = asyncio.create_task(self._consume())
+        self._mark_connected()
+        logger.info("Zulip: connected to %s as %s", s["site"], self._me_email)
+        if hasattr(self, "_wire_plugin_handlers"):
+            self._wire_plugin_handlers(None)
+        return True
+
+    async def disconnect(self) -> None:
+        self._stop.set()
+        with contextlib.suppress(Exception):
+            self._release_platform_lock()
+        self._mark_disconnected()
+        if self._consumer:
+            self._consumer.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._consumer
+        self._consumer = None
+        self._client = None
+
+    async def _consume(self) -> None:
+        while True:
+            msg = await self._queue.get()
+            try:
+                await self._on_message(msg)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning("Zulip: could not handle a message: %s", e if isinstance(e, zulipapi.ZulipError) else type(e).__name__)
+
+    async def _on_message(self, msg: Dict[str, Any]) -> None:
+        if not self._message_handler or not zulipapi.should_handle(msg, self._me_email, self._me_name):
+            return
+        email = msg.get("sender_email", "")
+        is_bot = await asyncio.to_thread(self._client.is_bot, msg.get("sender_id"), email)
+        text = msg.get("content", "")
+        if msg.get("type") == "stream":
+            text = zulipapi.strip_mention(text, self._me_name)
+            topic = zulipapi.clip_topic(msg.get("subject", ""))
+            chat_name, chat_type, thread_id = msg["display_recipient"], ("thread" if topic else "group"), topic or None
+        else:
+            chat_name, chat_type, thread_id = ", ".join(zulipapi._dm_others(msg, self._me_email)), "dm", None
+        source = self.build_source(
+            chat_id=zulipapi.chat_id_for(msg, self._me_email), chat_name=chat_name, chat_type=chat_type,
+            user_id=email, user_name=f"{msg.get('sender_full_name', email)} <{email}>",
+            thread_id=thread_id, is_bot=is_bot, message_id=str(msg.get("id", "")))
+        await self.handle_message(MessageEvent(
+            text=text, message_type=MessageType.TEXT, source=source, raw_message=msg,
+            message_id=str(msg.get("id", "")), timestamp=datetime.datetime.now()))
+
+    async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
+                   metadata: Optional[Dict[str, Any]] = None) -> SendResult:
+        if not self._client:
+            return SendResult(success=False, error="Not connected")
+        try:
+            kind, rest = zulipapi.parse_chat_id(chat_id)
+        except ValueError as e:
+            return SendResult(success=False, error=str(e))
+        topic = zulipapi.clip_topic((metadata or {}).get("thread_id") or NO_TOPIC)
+        last_id = None
+        try:
+            for chunk in _chunks(content):
+                if kind == "stream":
+                    last_id = await asyncio.to_thread(self._client.send_stream, rest, topic, chunk)
+                else:
+                    last_id = await asyncio.to_thread(self._client.send_direct, rest.split(","), chunk)
+        except zulipapi.ZulipError as e:
+            return SendResult(success=False, error=str(e), retryable=not (e.status and 400 <= e.status < 500))
+        return SendResult(success=True, message_id=str(last_id) if last_id is not None else None)
+
+    async def send_typing(self, chat_id: str, metadata=None) -> None:
+        """No typing indicator."""
+
+    async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
+        try:
+            kind, rest = zulipapi.parse_chat_id(chat_id)
+        except ValueError:
+            return {"name": chat_id, "type": "dm"}
+        if kind == "stream":
+            return {"name": rest, "type": "group"}
+        return {"name": rest.replace(",", ", "), "type": "dm"}
+
+
+def check_requirements() -> bool:
+    return bool(_env("ZULIP_SITE") and _env("ZULIP_EMAIL") and _env("ZULIP_API_KEY"))
+
+
+def validate_config(config) -> bool:
+    s = _settings(config)
+    return bool(s["site"] and s["email"] and s["api_key"])
+
+
+def _env_enablement() -> Optional[dict]:
+    """Seed PlatformConfig.extra from the environment; None when Zulip is not configured.
+    The API key is deliberately not copied: it is read from the environment when needed."""
+    if not check_requirements():
+        return None
+    extra = {"site": _env("ZULIP_SITE"), "email": _env("ZULIP_EMAIL")}
+    if _env("ZULIP_API_URL"):
+        extra["api_url"] = _env("ZULIP_API_URL")
+    return extra
+
+
+def register(ctx) -> None:
+    """Plugin entry point, called by Hermes. No allowed_users_env / allow_all_env: who may talk to
+    the agent is decided by Hermes's GATEWAY_* settings."""
+    ctx.register_platform(
+        name="zulip",
+        label="Zulip",
+        adapter_factory=ZulipAdapter,
+        check_fn=check_requirements,
+        validate_config=validate_config,
+        is_connected=validate_config,
+        required_env=["ZULIP_SITE", "ZULIP_EMAIL", "ZULIP_API_KEY"],
+        install_hint="No extra packages needed (stdlib only)",
+        env_enablement_fn=_env_enablement,
+        max_message_length=MAX_MESSAGE,
+        emoji="💬",
+        platform_hint=(
+            "You are chatting via Zulip, which renders Markdown. In channels you are addressed with an "
+            "@-mention, and each topic is its own conversation; a reply goes to the same topic. "
+            "Messages are labelled with the sender's name and email."))
