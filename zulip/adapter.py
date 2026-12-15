@@ -84,9 +84,12 @@ class ZulipAdapter(BasePlatformAdapter):
         s = self._settings
         if not (s["site"] and s["email"] and s["api_key"]):
             logger.error("Zulip: ZULIP_SITE, ZULIP_EMAIL and ZULIP_API_KEY must be set")
-            return self._fail("config_missing", "ZULIP_SITE, ZULIP_EMAIL and ZULIP_API_KEY must be set",
-                              retryable=False)
-        if not self._acquire_platform_lock("zulip", f"{s['site']}:{s['email']}", f"Zulip identity {s['email']}"):
+            return self._fail(
+                "config_missing", "ZULIP_SITE, ZULIP_EMAIL and ZULIP_API_KEY must be set", retryable=False
+            )
+        if not self._acquire_platform_lock(
+            "zulip", f"{s['site']}:{s['email']}", f"Zulip identity {s['email']}"
+        ):
             return False
         client = zulipapi.Client.for_site(s["site"], s["api_url"], s["email"], s["api_key"])
         try:
@@ -108,7 +111,8 @@ class ZulipAdapter(BasePlatformAdapter):
 
         # A daemon thread, so a 90 s long-poll never holds up shutdown.
         self._thread = threading.Thread(
-            target=zulipapi.run_poll_loop, args=(client, deliver, self._stop), name="zulip-poll", daemon=True)
+            target=zulipapi.run_poll_loop, args=(client, deliver, self._stop), name="zulip-poll", daemon=True
+        )
         self._thread.start()
         self._consumer = asyncio.create_task(self._consume())
         self._mark_connected()
@@ -137,7 +141,10 @@ class ZulipAdapter(BasePlatformAdapter):
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                logger.warning("Zulip: could not handle a message: %s", e if isinstance(e, zulipapi.ZulipError) else type(e).__name__)
+                logger.warning(
+                    "Zulip: could not handle a message: %s",
+                    e if isinstance(e, zulipapi.ZulipError) else type(e).__name__,
+                )
 
     async def _on_message(self, msg: Dict[str, Any]) -> None:
         if not self._message_handler or not zulipapi.should_handle(msg, self._me_email, self._me_name):
@@ -148,19 +155,41 @@ class ZulipAdapter(BasePlatformAdapter):
         if msg.get("type") == "stream":
             text = zulipapi.strip_mention(text, self._me_name)
             topic = zulipapi.clip_topic(msg.get("subject", ""))
-            chat_name, chat_type, thread_id = msg["display_recipient"], ("thread" if topic else "group"), topic or None
+            chat_name, chat_type, thread_id = (
+                msg["display_recipient"],
+                ("thread" if topic else "group"),
+                topic or None,
+            )
         else:
             chat_name, chat_type, thread_id = ", ".join(zulipapi._dm_others(msg, self._me_email)), "dm", None
         source = self.build_source(
-            chat_id=zulipapi.chat_id_for(msg, self._me_email), chat_name=chat_name, chat_type=chat_type,
-            user_id=email, user_name=f"{msg.get('sender_full_name', email)} <{email}>",
-            thread_id=thread_id, is_bot=is_bot, message_id=str(msg.get("id", "")))
-        await self.handle_message(MessageEvent(
-            text=text, message_type=MessageType.TEXT, source=source, raw_message=msg,
-            message_id=str(msg.get("id", "")), timestamp=datetime.datetime.now()))
+            chat_id=zulipapi.chat_id_for(msg, self._me_email),
+            chat_name=chat_name,
+            chat_type=chat_type,
+            user_id=email,
+            user_name=f"{msg.get('sender_full_name', email)} <{email}>",
+            thread_id=thread_id,
+            is_bot=is_bot,
+            message_id=str(msg.get("id", "")),
+        )
+        await self.handle_message(
+            MessageEvent(
+                text=text,
+                message_type=MessageType.TEXT,
+                source=source,
+                raw_message=msg,
+                message_id=str(msg.get("id", "")),
+                timestamp=datetime.datetime.now(),
+            )
+        )
 
-    async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
-                   metadata: Optional[Dict[str, Any]] = None) -> SendResult:
+    async def send(
+        self,
+        chat_id: str,
+        content: str,
+        reply_to: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> SendResult:
         if not self._client:
             return SendResult(success=False, error="Not connected")
         try:
@@ -230,4 +259,6 @@ def register(ctx) -> None:
         platform_hint=(
             "You are chatting via Zulip, which renders Markdown. In channels you are addressed with an "
             "@-mention, and each topic is its own conversation; a reply goes to the same topic. "
-            "Messages are labelled with the sender's name and email."))
+            "Messages are labelled with the sender's name and email."
+        ),
+    )

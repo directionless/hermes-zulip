@@ -1,0 +1,18 @@
+# ruff: lint and format. `make lint` runs both; CI pins the version in
+# .github/workflows/test.yml and the Makefile warns when yours differs.
+
+# The oldest Python CI tests.
+target-version = "py312"
+line-length = 110
+
+[lint]
+# pycodestyle, pyflakes, isort, bugbear, pyupgrade, bandit (gosec's
+# counterpart), simplify, comprehensions, logging, no print(), ruff's own, and
+# a check that every `# noqa` names its rule (nolintlint's counterpart).
+select = ["E", "W", "F", "I", "B", "UP", "S", "SIM", "C4", "LOG", "G", "T20", "RUF", "PGH004"]
+
+[lint.per-file-ignores]
+# Tests may use fixed credentials, assert, bind to local ports and print.
+"tests/**" = ["S", "T20"]
+# Scripts are command-line tools: they print.
+"scripts/**" = ["T20"]

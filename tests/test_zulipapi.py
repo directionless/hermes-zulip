@@ -17,17 +17,26 @@ API_KEY = "s3cr3t-api-key-XYZ"
 
 def dm(sender="alice@example.com", to=(ME, "alice@example.com"), content="hi", sender_id=7):
     return {
-        "id": 1, "type": "private", "sender_email": sender, "sender_id": sender_id,
-        "sender_full_name": "Alice", "content": content,
+        "id": 1,
+        "type": "private",
+        "sender_email": sender,
+        "sender_id": sender_id,
+        "sender_full_name": "Alice",
+        "content": content,
         "display_recipient": [{"email": e, "id": i, "full_name": e} for i, e in enumerate(to)],
     }
 
 
 def chan(content="hello", sender="alice@example.com", topic="plans", channel="lab"):
     return {
-        "id": 2, "type": "stream", "sender_email": sender, "sender_id": 7,
-        "sender_full_name": "Alice", "content": content,
-        "display_recipient": channel, "subject": topic,
+        "id": 2,
+        "type": "stream",
+        "sender_email": sender,
+        "sender_id": 7,
+        "sender_full_name": "Alice",
+        "content": content,
+        "display_recipient": channel,
+        "subject": topic,
     }
 
 
@@ -91,10 +100,15 @@ class FakeZulip:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length).decode() if length else ""
                 params = {k: v[0] for k, v in parse_qs(u.query or body).items()}
-                outer.requests.append({
-                    "method": self.command, "path": u.path, "params": params,
-                    "host": self.headers.get("Host"), "auth": self.headers.get("Authorization"),
-                })
+                outer.requests.append(
+                    {
+                        "method": self.command,
+                        "path": u.path,
+                        "params": params,
+                        "host": self.headers.get("Host"),
+                        "auth": self.headers.get("Authorization"),
+                    }
+                )
                 queue = outer.responses.get(u.path, [(404, {"result": "error", "msg": "nope"})])
                 status, payload = queue.pop(0) if len(queue) > 1 else queue[0]
                 data = json.dumps(payload).encode()
@@ -129,12 +143,18 @@ class ClientTest(unittest.TestCase):
         return s
 
     def test_bad_queue_reregisters(self):
-        s = self.fake({
-            "/api/v1/register": [(200, {"result": "success", "queue_id": "q1", "last_event_id": -1}),
-                                 (200, {"result": "success", "queue_id": "q2", "last_event_id": 5})],
-            "/api/v1/events": [(400, {"result": "error", "code": "BAD_EVENT_QUEUE_ID", "msg": "Bad event queue ID: q1"}),
-                               (200, {"result": "success", "events": [{"id": 6, "type": "message", "message": dm()}]})],
-        })
+        s = self.fake(
+            {
+                "/api/v1/register": [
+                    (200, {"result": "success", "queue_id": "q1", "last_event_id": -1}),
+                    (200, {"result": "success", "queue_id": "q2", "last_event_id": 5}),
+                ],
+                "/api/v1/events": [
+                    (400, {"result": "error", "code": "BAD_EVENT_QUEUE_ID", "msg": "Bad event queue ID: q1"}),
+                    (200, {"result": "success", "events": [{"id": 6, "type": "message", "message": dm()}]}),
+                ],
+            }
+        )
         c = zulipapi.Client(s.url, ME, API_KEY)
         q, last = c.register()
         self.assertEqual((q, last), ("q1", -1))
@@ -149,7 +169,9 @@ class ClientTest(unittest.TestCase):
     def test_key_not_in_errors(self):
         # a careless server that echoes the credentials back in its error message
         basic = base64.b64encode(f"{ME}:{API_KEY}".encode()).decode()
-        s = self.fake({"/api/v1/messages": [(401, {"result": "error", "msg": f"bad key {API_KEY} / {basic}"})]})
+        s = self.fake(
+            {"/api/v1/messages": [(401, {"result": "error", "msg": f"bad key {API_KEY} / {basic}"})]}
+        )
         c = zulipapi.Client(s.url, ME, API_KEY)
         with self.assertRaises(zulipapi.ZulipError) as cm:
             c.send_stream("lab", "t", "hi")
@@ -163,10 +185,22 @@ class ClientTest(unittest.TestCase):
         self.assertNotIn(API_KEY, str(cm.exception))
 
     def test_bot_sender_marked(self):
-        s = self.fake({"/api/v1/users": [(200, {"result": "success", "members": [
-            {"user_id": 7, "email": "alice@example.com", "is_bot": False},
-            {"user_id": 9, "email": "other-bot@example.com", "is_bot": True},
-        ]})]})
+        s = self.fake(
+            {
+                "/api/v1/users": [
+                    (
+                        200,
+                        {
+                            "result": "success",
+                            "members": [
+                                {"user_id": 7, "email": "alice@example.com", "is_bot": False},
+                                {"user_id": 9, "email": "other-bot@example.com", "is_bot": True},
+                            ],
+                        },
+                    )
+                ]
+            }
+        )
         c = zulipapi.Client(s.url, ME, API_KEY)
         self.assertTrue(c.is_bot(9, "other-bot@example.com"))
         self.assertFalse(c.is_bot(7, "alice@example.com"))
@@ -174,10 +208,20 @@ class ClientTest(unittest.TestCase):
         self.assertFalse(c.is_bot(99, "new@example.com"))  # unknown: defaults to human
 
     def test_unknown_sender_refreshes(self):
-        s = self.fake({"/api/v1/users": [
-            (200, {"result": "success", "members": []}),
-            (200, {"result": "success", "members": [{"user_id": 5, "email": "b@example.com", "is_bot": True}]}),
-        ]})
+        s = self.fake(
+            {
+                "/api/v1/users": [
+                    (200, {"result": "success", "members": []}),
+                    (
+                        200,
+                        {
+                            "result": "success",
+                            "members": [{"user_id": 5, "email": "b@example.com", "is_bot": True}],
+                        },
+                    ),
+                ]
+            }
+        )
         c = zulipapi.Client(s.url, ME, API_KEY, refresh_min_interval=0)
         self.assertFalse(c.is_bot(1, "x@example.com"))
         self.assertTrue(c.is_bot(5, "b@example.com"))
@@ -208,11 +252,15 @@ class ClientTest(unittest.TestCase):
 
 class PollLoopTest(unittest.TestCase):
     def test_errors_back_off_then_deliver(self):
-        s = FakeZulip({
-            "/api/v1/register": [(200, {"result": "success", "queue_id": "q1", "last_event_id": -1})],
-            "/api/v1/events": [(500, {"result": "error", "msg": "boom"}),
-                               (200, {"result": "success", "events": [{"id": 0, "type": "message", "message": dm()}]})],
-        })
+        s = FakeZulip(
+            {
+                "/api/v1/register": [(200, {"result": "success", "queue_id": "q1", "last_event_id": -1})],
+                "/api/v1/events": [
+                    (500, {"result": "error", "msg": "boom"}),
+                    (200, {"result": "success", "events": [{"id": 0, "type": "message", "message": dm()}]}),
+                ],
+            }
+        )
         self.addCleanup(s.close)
         c = zulipapi.Client(s.url, ME, API_KEY)
         got, stop = [], threading.Event()
@@ -221,7 +269,9 @@ class PollLoopTest(unittest.TestCase):
             got.append(ev)
             stop.set()
 
-        t = threading.Thread(target=zulipapi.run_poll_loop, args=(c, deliver, stop, zulipapi.Backoff(0.01, 0.05)))
+        t = threading.Thread(
+            target=zulipapi.run_poll_loop, args=(c, deliver, stop, zulipapi.Backoff(0.01, 0.05))
+        )
         t.start()
         t.join(10)
         self.assertFalse(t.is_alive())

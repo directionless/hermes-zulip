@@ -3,6 +3,7 @@
 The stubs follow gateway/platforms/base.py, event.py and session.py of Hermes v1.0.4 for the parts the
 adapter uses. The real modules need much of Hermes installed, so this does not import them.
 """
+
 import asyncio
 import os
 import sys
@@ -29,10 +30,28 @@ def _install_stubs():
             self._message_handler = object()
             self.handled, self.fatal, self.connected = [], None, False
 
-        def build_source(self, chat_id, chat_name=None, chat_type="dm", user_id=None, user_name=None,
-                         thread_id=None, is_bot=False, message_id=None, **kw):
-            return types.SimpleNamespace(chat_id=chat_id, chat_name=chat_name, chat_type=chat_type, user_id=user_id,
-                                         user_name=user_name, thread_id=thread_id, is_bot=is_bot, message_id=message_id)
+        def build_source(
+            self,
+            chat_id,
+            chat_name=None,
+            chat_type="dm",
+            user_id=None,
+            user_name=None,
+            thread_id=None,
+            is_bot=False,
+            message_id=None,
+            **kw,
+        ):
+            return types.SimpleNamespace(
+                chat_id=chat_id,
+                chat_name=chat_name,
+                chat_type=chat_type,
+                user_id=user_id,
+                user_name=user_name,
+                thread_id=thread_id,
+                is_bot=is_bot,
+                message_id=message_id,
+            )
 
         async def handle_message(self, event):
             self.handled.append(event)
@@ -66,7 +85,9 @@ def _install_stubs():
         "gateway.config": types.SimpleNamespace(Platform=lambda v: v),
         "gateway.platforms": types.ModuleType("gateway.platforms"),
         "gateway.platforms.base": types.SimpleNamespace(BasePlatformAdapter=Base, SendResult=SendResult),
-        "gateway.platforms.event": types.SimpleNamespace(MessageEvent=MessageEvent, MessageType=types.SimpleNamespace(TEXT="text")),
+        "gateway.platforms.event": types.SimpleNamespace(
+            MessageEvent=MessageEvent, MessageType=types.SimpleNamespace(TEXT="text")
+        ),
     }
     for k, v in mods.items():
         sys.modules.setdefault(k, v)
@@ -79,20 +100,46 @@ import test_zulipapi as t  # noqa: E402
 
 class AdapterTest(unittest.TestCase):
     def run_adapter(self, event_msgs, send_to=None, expect=0):
-        s = t.FakeZulip({
-            "/api/v1/users/me": [(200, {"result": "success", "email": t.ME, "full_name": t.ME_NAME, "user_id": 1})],
-            "/api/v1/register": [(200, {"result": "success", "queue_id": "q", "last_event_id": -1})],
-            "/api/v1/users": [(200, {"result": "success", "members": [
-                {"user_id": 7, "email": "alice@example.com", "is_bot": False},
-                {"user_id": 9, "email": "robot@example.com", "is_bot": True}]})],
-            "/api/v1/events": [(200, {"result": "success", "events": [
-                {"id": i, "type": "message", "message": m} for i, m in enumerate(event_msgs)]}),
-                (200, {"result": "success", "events": [{"id": 99, "type": "heartbeat"}]})],
-            "/api/v1/messages": [(200, {"result": "success", "id": 5})],
-        })
+        s = t.FakeZulip(
+            {
+                "/api/v1/users/me": [
+                    (200, {"result": "success", "email": t.ME, "full_name": t.ME_NAME, "user_id": 1})
+                ],
+                "/api/v1/register": [(200, {"result": "success", "queue_id": "q", "last_event_id": -1})],
+                "/api/v1/users": [
+                    (
+                        200,
+                        {
+                            "result": "success",
+                            "members": [
+                                {"user_id": 7, "email": "alice@example.com", "is_bot": False},
+                                {"user_id": 9, "email": "robot@example.com", "is_bot": True},
+                            ],
+                        },
+                    )
+                ],
+                "/api/v1/events": [
+                    (
+                        200,
+                        {
+                            "result": "success",
+                            "events": [
+                                {"id": i, "type": "message", "message": m} for i, m in enumerate(event_msgs)
+                            ],
+                        },
+                    ),
+                    (200, {"result": "success", "events": [{"id": 99, "type": "heartbeat"}]}),
+                ],
+                "/api/v1/messages": [(200, {"result": "success", "id": 5})],
+            }
+        )
         self.addCleanup(s.close)
-        os.environ.update(ZULIP_SITE="https://chat.example.com", ZULIP_EMAIL=t.ME, ZULIP_API_KEY=t.API_KEY,
-                          ZULIP_API_URL=s.url)
+        os.environ.update(
+            ZULIP_SITE="https://chat.example.com",
+            ZULIP_EMAIL=t.ME,
+            ZULIP_API_KEY=t.API_KEY,
+            ZULIP_API_URL=s.url,
+        )
 
         async def go():
             a = adapter.ZulipAdapter(types.SimpleNamespace(extra={}))
@@ -110,16 +157,25 @@ class AdapterTest(unittest.TestCase):
         return asyncio.run(go()), s
 
     def test_dm_and_channel_sources(self):
-        (a, _), s = self.run_adapter([
-            t.dm(sender="robot@example.com", sender_id=9, content="beep", to=(t.ME, "robot@example.com")),
-            t.chan(content="no mention"),
-            t.chan(content=f"@**{t.ME_NAME}** do it", topic="plans"),
-        ], expect=2)
-        texts = [(e.text, e.source.chat_type, e.source.chat_id, e.source.thread_id, e.source.is_bot) for e in a.handled]
-        self.assertEqual(texts, [
-            ("beep", "dm", "dm:robot@example.com", None, True),
-            ("do it", "thread", "stream:lab", "plans", False),
-        ])
+        (a, _), s = self.run_adapter(
+            [
+                t.dm(sender="robot@example.com", sender_id=9, content="beep", to=(t.ME, "robot@example.com")),
+                t.chan(content="no mention"),
+                t.chan(content=f"@**{t.ME_NAME}** do it", topic="plans"),
+            ],
+            expect=2,
+        )
+        texts = [
+            (e.text, e.source.chat_type, e.source.chat_id, e.source.thread_id, e.source.is_bot)
+            for e in a.handled
+        ]
+        self.assertEqual(
+            texts,
+            [
+                ("beep", "dm", "dm:robot@example.com", None, True),
+                ("do it", "thread", "stream:lab", "plans", False),
+            ],
+        )
         self.assertIn("alice@example.com", a.handled[1].source.user_name)
         self.assertEqual(s.requests[0]["host"], "chat.example.com")
 

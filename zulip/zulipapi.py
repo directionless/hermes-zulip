@@ -83,7 +83,9 @@ def should_handle(msg, me_email, me_full_name):
 
 
 def _dm_others(msg, me_email):
-    emails = {r["email"] for r in msg.get("display_recipient") or [] if not _same_email(r.get("email"), me_email)}
+    emails = {
+        r["email"] for r in msg.get("display_recipient") or [] if not _same_email(r.get("email"), me_email)
+    }
     if not emails:  # a note to self
         emails = {msg.get("sender_email")}
     return sorted(e for e in emails if e)
@@ -92,7 +94,11 @@ def _dm_others(msg, me_email):
 def reply_target(msg, me_email):
     """Where a reply to msg goes: the same topic, or the same DM without the bot."""
     if msg.get("type") == "stream":
-        return {"type": "stream", "channel": msg["display_recipient"], "topic": clip_topic(msg.get("subject", ""))}
+        return {
+            "type": "stream",
+            "channel": msg["display_recipient"],
+            "topic": clip_topic(msg.get("subject", "")),
+        }
     return {"type": "private", "to": _dm_others(msg, me_email)}
 
 
@@ -173,8 +179,9 @@ class Client:
                 pass
             finally:
                 e.close()
-            raise ZulipError(self._scrub("%s: HTTP %s %s" % (what, e.code, msg or e.reason)),
-                             code=code, status=e.code) from None
+            raise ZulipError(
+                self._scrub("%s: HTTP %s %s" % (what, e.code, msg or e.reason)), code=code, status=e.code
+            ) from None
         except (socket.timeout, TimeoutError):
             raise ZulipError("%s: timed out" % what, code="TIMEOUT") from None
         except (urllib.error.URLError, OSError) as e:
@@ -184,7 +191,9 @@ class Client:
         except ValueError:
             raise ZulipError("%s: response was not JSON" % what) from None
         if payload.get("result") != "success":
-            raise ZulipError(self._scrub("%s: %s" % (what, payload.get("msg", "error"))), code=payload.get("code"))
+            raise ZulipError(
+                self._scrub("%s: %s" % (what, payload.get("msg", "error"))), code=payload.get("code")
+            )
         return payload
 
     # --- identity and users ---
@@ -221,10 +230,14 @@ class Client:
 
     def register(self):
         """Register an event queue for messages. Returns (queue_id, last_event_id)."""
-        r = self._request("POST", "/api/v1/register", {
-            "event_types": json.dumps(["message"]),
-            "apply_markdown": "false",
-        })
+        r = self._request(
+            "POST",
+            "/api/v1/register",
+            {
+                "event_types": json.dumps(["message"]),
+                "apply_markdown": "false",
+            },
+        )
         self.queue_id, self.last_event_id = r["queue_id"], r["last_event_id"]
         return self.queue_id, self.last_event_id
 
@@ -233,9 +246,16 @@ class Client:
         (events in the gap are lost) and poll that. Updates queue_id and last_event_id."""
         for attempt in (0, 1):
             try:
-                r = self._request("GET", "/api/v1/events", {
-                    "queue_id": queue_id, "last_event_id": last_event_id, "dont_block": "false",
-                }, timeout=POLL_TIMEOUT)
+                r = self._request(
+                    "GET",
+                    "/api/v1/events",
+                    {
+                        "queue_id": queue_id,
+                        "last_event_id": last_event_id,
+                        "dont_block": "false",
+                    },
+                    timeout=POLL_TIMEOUT,
+                )
             except ZulipError as e:
                 if e.code == "TIMEOUT":
                     return []
@@ -253,15 +273,28 @@ class Client:
     # --- sending ---
 
     def send_stream(self, channel, topic, content):
-        r = self._request("POST", "/api/v1/messages", {
-            "type": "stream", "to": channel, "topic": clip_topic(topic), "content": content,
-        })
+        r = self._request(
+            "POST",
+            "/api/v1/messages",
+            {
+                "type": "stream",
+                "to": channel,
+                "topic": clip_topic(topic),
+                "content": content,
+            },
+        )
         return r.get("id")
 
     def send_direct(self, to, content):
-        r = self._request("POST", "/api/v1/messages", {
-            "type": "direct", "to": json.dumps(list(to)), "content": content,
-        })
+        r = self._request(
+            "POST",
+            "/api/v1/messages",
+            {
+                "type": "direct",
+                "to": json.dumps(list(to)),
+                "content": content,
+            },
+        )
         return r.get("id")
 
 
@@ -277,8 +310,11 @@ def run_poll_loop(client, deliver, stop, backoff=None):
             backoff.reset()
         except Exception as e:  # ZulipError carries no key; anything else is logged by type only
             delay = backoff.next()
-            logger.warning("Zulip poll failed (%s); retrying in %ss",
-                           e if isinstance(e, ZulipError) else type(e).__name__, delay)
+            logger.warning(
+                "Zulip poll failed (%s); retrying in %ss",
+                e if isinstance(e, ZulipError) else type(e).__name__,
+                delay,
+            )
             stop.wait(delay)
             continue
         for event in events:
