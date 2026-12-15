@@ -16,16 +16,10 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  # The checks run code from tools and dependencies, so they get a read-only
+  # token. Nothing from this job is published.
+  check:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write     # create the release
-      packages: write     # push the image to GHCR
-      id-token: write     # sign the build provenance
-      attestations: write # store the build provenance
-    env:
-      IMAGE: ghcr.io/${{ github.repository }}
-      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,11 +37,31 @@ jobs:
       # `hermes plugins install` reads the version from git, so the tag must
       # match the committed file. `make release-*` writes both.
       - name: Tag matches the version file
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           file=$(python3 scripts/version.py)
           [ "v$file" = "$TAG" ] || { echo "tag $TAG, but the version file says $file"; exit 1; }
 
       - run: make lint guard test vuln
+
+  # Can publish and sign, so it runs nothing but the publishing steps, on a
+  # fresh checkout.
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write     # create the release
+      packages: write     # push the image to GHCR
+      id-token: write     # sign the build provenance
+      attestations: write # store the build provenance
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Image tags
         id: tags
