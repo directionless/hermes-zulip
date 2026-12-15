@@ -1,5 +1,10 @@
 # hermes-zulip
 
+> [!NOTE]
+> This project, code and documentation alike, was generated with an LLM.
+> It has been tested only as far as the status note below says.
+> Caveat emptor: check it yourself before you rely on it.
+
 A [Zulip](https://zulip.com) platform plugin for [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 It connects a Zulip bot to the Hermes gateway: the agent answers direct messages and @-mentions, and
 replies in the same topic.
