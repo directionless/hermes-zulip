@@ -13,7 +13,7 @@ import datetime
 import logging
 import os
 import threading
-from typing import Any, Dict, Optional
+from typing import Any
 
 from gateway.config import Platform
 from gateway.platforms.base import BasePlatformAdapter, SendResult
@@ -40,7 +40,7 @@ def _env(name: str) -> str:
     return (value or "").strip()
 
 
-def _settings(config) -> Dict[str, str]:
+def _settings(config) -> dict[str, str]:
     extra = getattr(config, "extra", {}) or {}
     return {
         "site": _env("ZULIP_SITE") or str(extra.get("site", "")),
@@ -64,13 +64,13 @@ class ZulipAdapter(BasePlatformAdapter):
     def __init__(self, config, **kwargs):
         super().__init__(config=config, platform=Platform("zulip"))
         self._settings = _settings(config)
-        self._client: Optional[zulipapi.Client] = None
+        self._client: zulipapi.Client | None = None
         self._me_email = ""
         self._me_name = ""
-        self._queue: Optional[asyncio.Queue] = None
-        self._consumer: Optional[asyncio.Task] = None
+        self._queue: asyncio.Queue | None = None
+        self._consumer: asyncio.Task | None = None
         self._stop = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
     @property
     def name(self) -> str:
@@ -87,11 +87,15 @@ class ZulipAdapter(BasePlatformAdapter):
             return self._fail(
                 "config_missing", "ZULIP_SITE, ZULIP_EMAIL and ZULIP_API_KEY must be set", retryable=False
             )
+        try:
+            client = zulipapi.Client.for_site(s["site"], s["api_url"], s["email"], s["api_key"])
+        except ValueError as e:
+            logger.error("Zulip: %s", e)
+            return self._fail("config_invalid", str(e), retryable=False)
         if not self._acquire_platform_lock(
             "zulip", f"{s['site']}:{s['email']}", f"Zulip identity {s['email']}"
         ):
             return False
-        client = zulipapi.Client.for_site(s["site"], s["api_url"], s["email"], s["api_key"])
         try:
             me = await asyncio.to_thread(client.me)
             await asyncio.to_thread(client.register)
@@ -146,7 +150,7 @@ class ZulipAdapter(BasePlatformAdapter):
                     e if isinstance(e, zulipapi.ZulipError) else type(e).__name__,
                 )
 
-    async def _on_message(self, msg: Dict[str, Any]) -> None:
+    async def _on_message(self, msg: dict[str, Any]) -> None:
         if not self._message_handler or not zulipapi.should_handle(msg, self._me_email, self._me_name):
             return
         email = msg.get("sender_email", "")
@@ -184,11 +188,7 @@ class ZulipAdapter(BasePlatformAdapter):
         )
 
     async def send(
-        self,
-        chat_id: str,
-        content: str,
-        reply_to: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
+        self, chat_id: str, content: str, reply_to: str | None = None, metadata: dict[str, Any] | None = None
     ) -> SendResult:
         if not self._client:
             return SendResult(success=False, error="Not connected")
@@ -211,7 +211,7 @@ class ZulipAdapter(BasePlatformAdapter):
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         """No typing indicator."""
 
-    async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
+    async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         try:
             kind, rest = zulipapi.parse_chat_id(chat_id)
         except ValueError:
@@ -230,7 +230,7 @@ def validate_config(config) -> bool:
     return bool(s["site"] and s["email"] and s["api_key"])
 
 
-def _env_enablement() -> Optional[dict]:
+def _env_enablement() -> dict | None:
     """Seed PlatformConfig.extra from the environment; None when Zulip is not configured.
     The API key is deliberately not copied: it is read from the environment when needed."""
     if not check_requirements():

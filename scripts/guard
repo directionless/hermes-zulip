@@ -1,0 +1,37 @@
+#!/bin/sh
+# Guardrails against what can't be taken back once it's pushed to a public
+# repo. Run by `make guard`: on every commit through .githooks/pre-commit, and
+# in CI.
+#
+# Checks the git index, which is what the next commit will contain (at
+# pre-commit) or the checkout (in CI), so unstaged edits don't matter.
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+fail=0
+self=':(exclude)scripts/guard'
+
+# Zulip API keys: 32 letters and digits, assigned to an API key variable or
+# zuliprc's `key=`. Tests use short fake keys, which this lets through.
+if git grep --cached -nE '(API_KEY|api_key|^key)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9]{32}([^A-Za-z0-9]|$)' -- . "$self"; then
+	echo "guard: Zulip API key above; real keys belong in the environment, not in git" >&2
+	fail=1
+fi
+
+# Home directory paths: local paths belong in config, not tracked files.
+if git grep --cached -nE '/(Users|home)/[A-Za-z]' -- . "$self"; then
+	echo "guard: home directory path above; local paths belong in untracked config" >&2
+	fail=1
+fi
+
+# Files over 1 MB: samples, captures and builds stay out of git.
+big=$(git ls-files -s |
+	awk -F '\t' '{ split($1, a, " "); print a[2] " " $2 }' |
+	git cat-file --batch-check='%(objectsize) %(rest)' |
+	awk '$1 > 1048576')
+if [ -n "$big" ]; then
+	echo "$big"
+	echo "guard: files over 1 MB above (size in bytes, path)" >&2
+	fail=1
+fi
+
+exit $fail

@@ -4,10 +4,10 @@ Standard library only, and no Hermes imports, so it can be tested on its own.
 """
 
 import base64
+import contextlib
 import json
 import logging
 import re
-import socket
 import threading
 import time
 import urllib.error
@@ -113,17 +113,20 @@ def parse_chat_id(chat_id):
     """('stream', channel) or ('dm', 'a@x,b@y')."""
     kind, sep, rest = (chat_id or "").partition(":")
     if not sep or kind not in ("stream", "dm") or not rest:
-        raise ValueError("not a Zulip chat id: %r" % chat_id)
+        raise ValueError(f"not a Zulip chat id: {chat_id!r}")
     return kind, rest
 
 
 class Client:
     def __init__(self, base_url, email, api_key, host_header=None, refresh_min_interval=30):
+        # urlopen also takes file: and custom schemes; only ever talk HTTP.
+        if urllib.parse.urlparse(base_url).scheme not in ("http", "https"):
+            raise ValueError(f"Zulip URL must be http or https: {base_url!r}")
         self.base_url = base_url.rstrip("/")
         self.email = email
         self.host_header = host_header
         self._api_key = api_key
-        self._auth = base64.b64encode(("%s:%s" % (email, api_key)).encode()).decode()
+        self._auth = base64.b64encode(f"{email}:{api_key}".encode()).decode()
         self.queue_id = None
         self.last_event_id = -1
         self._users_by_id = {}
@@ -143,7 +146,7 @@ class Client:
         return cls(site, email, api_key)
 
     def __repr__(self):
-        return "Client(%r, %r)" % (self.base_url, self.email)
+        return f"Client({self.base_url!r}, {self.email!r})"
 
     def _scrub(self, text):
         text = str(text)
@@ -161,39 +164,37 @@ class Client:
                 url += "?" + query
         else:
             data = query.encode()
-        req = urllib.request.Request(url, data=data, method=method)
+        req = urllib.request.Request(url, data=data, method=method)  # noqa: S310 - scheme checked in __init__
         req.add_header("Authorization", "Basic " + self._auth)
         req.add_header("User-Agent", "hermes-zulip")
         if self.host_header:
             req.add_header("Host", self.host_header)
-        what = "%s %s" % (method, path)
+        what = f"{method} {path}"
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - scheme checked in __init__
                 body = resp.read()
         except urllib.error.HTTPError as e:
             code = msg = None
             try:
-                payload = json.loads(e.read().decode("utf-8", "replace"))
-                code, msg = payload.get("code"), payload.get("msg")
-            except Exception:
-                pass
+                # An error page that isn't Zulip's JSON leaves code and msg unset.
+                with contextlib.suppress(OSError, ValueError, AttributeError):
+                    payload = json.loads(e.read().decode("utf-8", "replace"))
+                    code, msg = payload.get("code"), payload.get("msg")
             finally:
                 e.close()
             raise ZulipError(
-                self._scrub("%s: HTTP %s %s" % (what, e.code, msg or e.reason)), code=code, status=e.code
+                self._scrub(f"{what}: HTTP {e.code} {msg or e.reason}"), code=code, status=e.code
             ) from None
-        except (socket.timeout, TimeoutError):
-            raise ZulipError("%s: timed out" % what, code="TIMEOUT") from None
+        except TimeoutError:
+            raise ZulipError(f"{what}: timed out", code="TIMEOUT") from None
         except (urllib.error.URLError, OSError) as e:
-            raise ZulipError(self._scrub("%s: %s" % (what, getattr(e, "reason", e)))) from None
+            raise ZulipError(self._scrub(f"{what}: {getattr(e, 'reason', e)}")) from None
         try:
             payload = json.loads(body.decode("utf-8"))
         except ValueError:
-            raise ZulipError("%s: response was not JSON" % what) from None
+            raise ZulipError(f"{what}: response was not JSON") from None
         if payload.get("result") != "success":
-            raise ZulipError(
-                self._scrub("%s: %s" % (what, payload.get("msg", "error"))), code=payload.get("code")
-            )
+            raise ZulipError(self._scrub(f"{what}: {payload.get('msg', 'error')}"), code=payload.get("code"))
         return payload
 
     # --- identity and users ---

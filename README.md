@@ -92,9 +92,20 @@ bots, talk to the agent: use it only when that is what you want, for example on 
 
 ## Development
 
+`make help` lists the targets. Once per clone, turn on the git hooks, which run `make lint workflows guard` on
+commit and `make test vuln` on push:
+
 ```sh
-python3 -m unittest discover -s tests
+make hooks
+make check   # what CI runs: ruff, the guard, the tests, and pip-audit once there are dependencies
 ```
+
+The checks need `brew install ruff actionlint zizmor`. The plugin imports only the
+standard library and Hermes's `gateway`; `scripts/check_imports.py` fails on anything else.
+
+To release, run `make release-patch` (or `-minor`, `-major`) on an up-to-date `main`. It writes the
+version into `zulip/plugin.yaml`, commits, tags, and pushes both; the tag's workflow pushes the image and
+publishes the GitHub release.
 
 `zulip/zulipapi.py` holds all the Zulip logic and does not import Hermes. `zulip/adapter.py` is the
 glue to Hermes's `BasePlatformAdapter`; its test runs against stand-ins for Hermes's gateway modules.

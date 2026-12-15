@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs before every push: the slower checks. Install once per clone with
+# `make hooks`. pip-audit, when there are dependencies, needs the network.
+exec make test vuln

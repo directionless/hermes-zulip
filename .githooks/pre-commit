@@ -1,0 +1,6 @@
+#!/bin/sh
+# Runs on every commit, so that whoever is committing, agents included, finds
+# out now what CI would say minutes later. Keep it to seconds. Install once
+# per clone with `make hooks`. The checks live in the Makefile; CI runs the
+# same ones.
+exec make lint workflows guard

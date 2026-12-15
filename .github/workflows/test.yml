@@ -1,3 +1,6 @@
+# Runs everything in `make check`, on pushes to main and on pull requests (not
+# on every branch push, so a PR doesn't run it twice). The git hooks run the
+# same checks first; this catches commits made where `make hooks` wasn't run.
 name: test
 
 on:
@@ -11,11 +14,40 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The oldest supported Python (ruff.toml's target-version), and
+        # the newest release, so a new Python can't be the first to break it.
+        python: ["3.12", "3.x"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
-      - run: python3 -m unittest discover -s tests
+          python-version: ${{ matrix.python }}
+      # Installs ruff; `make lint` runs it. Keep the version in step with
+      # RUFF_VERSION in the Makefile.
+      - uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89 # v4.1.0
+        with:
+          version: 0.17.7
+          args: --version
+      - run: make lint guard test vuln
+
+  # Versions in step with ACTIONLINT_VERSION and ZIZMOR_VERSION in the Makefile.
+  workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint and zizmor
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          curl -fsSL -o "$RUNNER_TEMP/zizmor.tar.gz" \
+            https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz
+          echo "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43  $RUNNER_TEMP/zizmor.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/zizmor.tar.gz" -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: make workflows

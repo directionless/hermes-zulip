@@ -9,8 +9,8 @@ import os
 import sys
 import types
 import unittest
-from dataclasses import dataclass, field
-from typing import Any, Optional
+from dataclasses import dataclass
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "zulip"))
@@ -20,8 +20,8 @@ def _install_stubs():
     @dataclass
     class SendResult:
         success: bool
-        message_id: Optional[str] = None
-        error: Optional[str] = None
+        message_id: str | None = None
+        error: str | None = None
         retryable: bool = False
 
     class Base:
@@ -77,7 +77,7 @@ def _install_stubs():
         message_type: Any = None
         source: Any = None
         raw_message: Any = None
-        message_id: Optional[str] = None
+        message_id: str | None = None
         timestamp: Any = None
 
     mods = {
@@ -180,12 +180,12 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(s.requests[0]["host"], "chat.example.com")
 
     def test_send_to_topic_and_dm(self):
-        (a, r), s = self.run_adapter([], send_to=("stream:lab", "x" * 25000, {"thread_id": "plans"}))
+        (_, r), s = self.run_adapter([], send_to=("stream:lab", "x" * 25000, {"thread_id": "plans"}))
         self.assertTrue(r.success)
         posts = [q for q in s.requests if q["path"] == "/api/v1/messages"]
         self.assertEqual(len(posts), 3)  # chunked under Zulip's limit
         self.assertEqual({p["params"]["topic"] for p in posts}, {"plans"})
-        (a, r), s = self.run_adapter([], send_to=("dm:a@example.com,b@example.com", "yo", None))
+        (_, r), s = self.run_adapter([], send_to=("dm:a@example.com,b@example.com", "yo", None))
         posts = [q for q in s.requests if q["path"] == "/api/v1/messages"]
         self.assertEqual(posts[-1]["params"]["type"], "direct")
 
@@ -196,6 +196,18 @@ class AdapterTest(unittest.TestCase):
         self.assertFalse(asyncio.run(a.connect()))
         self.assertEqual(a.fatal[0], "config_missing")
         self.assertFalse(a.fatal[2])
+
+    def test_non_http_site_is_fatal_not_retryable(self):
+        os.environ.update(ZULIP_SITE="file:///etc", ZULIP_EMAIL="bot@example.com", ZULIP_API_KEY="k")
+        os.environ.pop("ZULIP_API_URL", None)
+        try:
+            a = adapter.ZulipAdapter(types.SimpleNamespace(extra={}))
+            self.assertFalse(asyncio.run(a.connect()))
+            self.assertEqual(a.fatal[0], "config_invalid")
+            self.assertFalse(a.fatal[2])
+        finally:
+            for k in ("ZULIP_SITE", "ZULIP_EMAIL", "ZULIP_API_KEY"):
+                os.environ.pop(k, None)
 
 
 if __name__ == "__main__":

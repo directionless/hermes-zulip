@@ -1,0 +1,3 @@
+# The image is zulip/ only; keep local caches out of it.
+**/__pycache__
+**/*.pyc

@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "zulip"))
-import zulipapi  # noqa: E402
+import zulipapi
 
 ME = "bot-bot@zulip.example.com"
 ME_NAME = "Test Bot"
@@ -121,7 +121,7 @@ class FakeZulip:
             do_GET = do_POST = _serve
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
-        self.url = "http://127.0.0.1:%d" % self.httpd.server_address[1]
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def close(self):
@@ -165,6 +165,11 @@ class ClientTest(unittest.TestCase):
         polls = [r for r in s.requests if r["path"] == "/api/v1/events"]
         self.assertEqual(polls[-1]["params"]["queue_id"], "q2")
         self.assertEqual(polls[-1]["params"]["last_event_id"], "5")
+
+    def test_only_http_urls(self):
+        for url in ("file:///etc/passwd", "ftp://chat.example.com", "chat.example.com"):
+            with self.assertRaises(ValueError):
+                zulipapi.Client(url, ME, API_KEY)
 
     def test_key_not_in_errors(self):
         # a careless server that echoes the credentials back in its error message
