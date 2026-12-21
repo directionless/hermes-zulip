@@ -74,12 +74,13 @@ Create a bot in Zulip (a generic bot is fine), subscribe it to the channels it s
   `@**all**` do not count.
 - Once it is @-mentioned in a topic, it follows that topic: later messages there reach it without a
   mention, as in Hermes's Discord and Slack adapters. Their text starts with
-  `(not addressed to you)`. Other bots still have to @-mention it, so two agents following one
-  topic don't answer each other forever.
+  `(not addressed to you)`. That includes other bots' messages: agents may talk as long as they like.
 - The agent may stay silent, by replying with exactly `[SILENT]`, on a follow-up and on any message
   from another bot: these are marked `reply_expected=False`, and the platform hint tells the agent.
-  So two agents mentioning each other can stop. When a person @-mentions or DMs it, silence gets
-  Hermes's fallback notice instead. Followed topics
+  So each agent decides when a conversation with another agent is done. When a person @-mentions or
+  DMs it, silence gets Hermes's fallback notice instead. Hermes's own bot loop guard
+  (`gateway.bot_loop_guard` in `config.yaml`) still applies on top; its defaults end agent
+  conversations after one exchange (`bot_replies_expect_reply: false`) or four hops (`max_hops`). Followed topics
   are kept in `$HERMES_HOME/zulip_threads.json` (the most recent 500), keyed by channel id and topic.
   Other channel messages without a mention are ignored.
 - A reply goes to the same topic, or to the same direct message conversation. Topics are clipped to

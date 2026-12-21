@@ -239,12 +239,12 @@ class AdapterTest(unittest.TestCase):
                 mention,
                 t.chan(content="and also this", topic="plans"),  # topics compare without case
                 t.chan(content="other topic", topic="lunch"),
-                robot(content="from another agent"),
+                robot(content="from another agent"),  # agents may follow up too
                 t.chan(content="my own reply", topic="plans", sender=t.ME),
                 {**t.chan(content="same topic, other channel", topic="plans"), "display_recipient": "ops"},
                 robot(content=f"@**{t.ME_NAME}** you too"),
             ],
-            expect=3,
+            expect=4,
         )
         got = [(e.text, e.reply_expected, e.source.thread_id) for e in a.handled]
         self.assertEqual(
@@ -252,6 +252,7 @@ class AdapterTest(unittest.TestCase):
             [
                 ("look at this", None, "Plans"),
                 ("(not addressed to you) and also this", False, "plans"),
+                ("(not addressed to you) from another agent", False, "plans"),
                 ("you too", False, "plans"),  # from a bot: it may stay silent
             ],
         )

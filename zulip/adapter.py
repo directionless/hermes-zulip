@@ -169,9 +169,6 @@ class ZulipAdapter(BasePlatformAdapter):
             return
         email = msg.get("sender_email", "")
         is_bot = await asyncio.to_thread(self._client.is_bot, msg.get("sender_id"), email)
-        if followup and is_bot:
-            # Other agents still @-mention: two bots following one topic would answer each other forever.
-            return
         if mentioned and msg.get("type") == "stream":
             await self._topics.mark_async(zulipapi.topic_key(msg))
         text = msg.get("content", "")
@@ -214,9 +211,10 @@ class ZulipAdapter(BasePlatformAdapter):
                 media_urls=media_urls,
                 media_types=media_types,
                 timestamp=datetime.datetime.now(),
-                # The agent may stay silent ([SILENT]) on a follow-up, which may be people talking
-                # to each other, and on anything from another bot, so two agents can stop. A person
-                # who @-mentions or DMs it gets Hermes's notice if it says nothing.
+                # The agent may stay silent ([SILENT]) on a follow-up, which may be others talking
+                # among themselves, and on anything from another bot: agents may talk as long as they
+                # like, and each decides when it's done. A person who @-mentions or DMs it gets
+                # Hermes's notice if it says nothing.
                 reply_expected=False if (followup or is_bot) else None,
             )
         )
@@ -326,9 +324,10 @@ def register(ctx) -> None:
             "You are chatting via Zulip, which renders Markdown. In channels you are addressed with an "
             "@-mention, and each topic is its own conversation; a reply goes to the same topic. "
             "Messages are labelled with the sender's name and email. Once you are @-mentioned in a "
-            "topic, people's later messages there reach you too, starting with "
-            f"{FOLLOWUP_MARK.strip()!r}. When such a message isn't for you, or another agent's "
-            "message needs no answer (don't let two agents trade replies forever), reply with exactly "
-            "[SILENT] and nothing is posted."
+            "topic, later messages there reach you too, starting with "
+            f"{FOLLOWUP_MARK.strip()!r}. Other agents are Zulip users like anyone else, and you may "
+            "talk with them as long as it's useful. When a message isn't for you, or another agent's "
+            "message needs no answer because you're done, reply with exactly [SILENT] and nothing is "
+            "posted."
         ),
     )
