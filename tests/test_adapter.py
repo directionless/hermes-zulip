@@ -214,6 +214,8 @@ class AdapterTest(unittest.TestCase):
             ],
         )
         self.assertIn("alice@example.com", a.handled[1].source.user_name)
+        # a bot may be left unanswered; a person who @-mentions it may not
+        self.assertEqual([e.reply_expected for e in a.handled], [False, None])
         self.assertEqual(s.requests[0]["host"], "chat.example.com")
 
     def test_send_to_topic_and_dm(self):
@@ -249,8 +251,8 @@ class AdapterTest(unittest.TestCase):
             got,
             [
                 ("look at this", None, "Plans"),
-                ("and also this", False, "plans"),
-                ("you too", None, "plans"),
+                ("(not addressed to you) and also this", False, "plans"),
+                ("you too", False, "plans"),  # from a bot: it may stay silent
             ],
         )
 

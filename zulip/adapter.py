@@ -37,6 +37,9 @@ MAX_MESSAGE = 9500  # Zulip's limit is 10000 characters
 NO_TOPIC = "(no topic)"
 # The message type for a message with attachments, by the first attachment's MIME type; as Mattermost's.
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))
+# Starts a follow-up's text, so the agent can tell it from a message that @-mentioned it (the
+# mention itself is stripped).
+FOLLOWUP_MARK = "(not addressed to you) "
 
 
 def _env(name: str) -> str:
@@ -174,6 +177,8 @@ class ZulipAdapter(BasePlatformAdapter):
         text = msg.get("content", "")
         if msg.get("type") == "stream":
             text = zulipapi.strip_mention(text, self._me_name)
+            if followup:
+                text = FOLLOWUP_MARK + text
             topic = zulipapi.clip_topic(msg.get("subject", ""))
             chat_name, chat_type, thread_id = (
                 msg["display_recipient"],
@@ -209,8 +214,10 @@ class ZulipAdapter(BasePlatformAdapter):
                 media_urls=media_urls,
                 media_types=media_types,
                 timestamp=datetime.datetime.now(),
-                # A follow-up may be people talking to each other: the agent may stay silent.
-                reply_expected=False if followup else None,
+                # The agent may stay silent ([SILENT]) on a follow-up, which may be people talking
+                # to each other, and on anything from another bot, so two agents can stop. A person
+                # who @-mentions or DMs it gets Hermes's notice if it says nothing.
+                reply_expected=False if (followup or is_bot) else None,
             )
         )
 
@@ -318,6 +325,10 @@ def register(ctx) -> None:
         platform_hint=(
             "You are chatting via Zulip, which renders Markdown. In channels you are addressed with an "
             "@-mention, and each topic is its own conversation; a reply goes to the same topic. "
-            "Messages are labelled with the sender's name and email."
+            "Messages are labelled with the sender's name and email. Once you are @-mentioned in a "
+            "topic, people's later messages there reach you too, starting with "
+            f"{FOLLOWUP_MARK.strip()!r}. When such a message isn't for you, or another agent's "
+            "message needs no answer (don't let two agents trade replies forever), reply with exactly "
+            "[SILENT] and nothing is posted."
         ),
     )
