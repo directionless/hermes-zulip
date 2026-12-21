@@ -16,8 +16,9 @@ import threading
 from typing import Any
 
 from gateway.config import Platform
-from gateway.platforms.base import BasePlatformAdapter, SendResult
+from gateway.platforms.base import BasePlatformAdapter, SendResult, get_inbound_media_max_bytes
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.media_cache import cache_media_bytes
 
 try:
     from . import zulipapi
@@ -33,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 MAX_MESSAGE = 9500  # Zulip's limit is 10000 characters
 NO_TOPIC = "(no topic)"
+# The message type for a message with attachments, by the first attachment's MIME type; as Mattermost's.
+_MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))
 
 
 def _env(name: str) -> str:
@@ -176,16 +179,57 @@ class ZulipAdapter(BasePlatformAdapter):
             is_bot=is_bot,
             message_id=str(msg.get("id", "")),
         )
+        media_urls, media_types, missed = await self._fetch_uploads(text, source)
+        if missed:
+            text += "\n\n" + "\n".join(missed)
+        message_type = MessageType.TEXT
+        if media_types:
+            first = media_types[0]
+            message_type = next((t for p, t in _MEDIA_MSG_TYPES if first.startswith(p)), MessageType.DOCUMENT)
         await self.handle_message(
             MessageEvent(
                 text=text,
-                message_type=MessageType.TEXT,
+                message_type=message_type,
                 source=source,
                 raw_message=msg,
                 message_id=str(msg.get("id", "")),
+                media_urls=media_urls,
+                media_types=media_types,
                 timestamp=datetime.datetime.now(),
             )
         )
+
+    async def _fetch_uploads(self, text: str, source) -> tuple[list[str], list[str], list[str]]:
+        """Download the files uploaded to Zulip and linked in text, which the agent can't open
+        without the bot's key. Returns (local paths, MIME types, a note for each file not downloaded).
+
+        As in Hermes's Mattermost adapter, only a sender the gateway explicitly authorizes gets this:
+        it spends the bot's key and disk on files the sender chose."""
+        links = zulipapi.upload_links(text, self._settings["site"])
+        if not links or not hasattr(self, "_is_sender_authorized"):
+            return [], [], []
+        allowed = self._is_sender_authorized(
+            source.user_id, source.chat_type, source.chat_id, is_bot=source.is_bot, thread_id=source.thread_id
+        )
+        if allowed is not True:
+            return [], [], []
+        max_bytes = get_inbound_media_max_bytes()
+        paths, types, missed = [], [], []
+        for name, path in links:
+            try:
+                data, mime = await asyncio.to_thread(self._client.download, path, max_bytes)
+                paths.append(await asyncio.to_thread(cache_media_bytes, data, mime, filename_hint=name))
+                types.append(mime)
+            except zulipapi.ZulipError as e:
+                logger.warning("Zulip: could not download an attachment: %s", e)
+                why = "download failed"
+                if e.code == "TOO_LARGE":
+                    why = f"over the {max_bytes / 1_000_000:g} MB limit"
+                missed.append(f"[Attachment {name!r} was not downloaded: {why}.]")
+            except (OSError, ValueError) as e:
+                logger.warning("Zulip: could not save an attachment: %s", type(e).__name__)
+                missed.append(f"[Attachment {name!r} was not downloaded: could not save it.]")
+        return paths, types, missed
 
     async def send(
         self, chat_id: str, content: str, reply_to: str | None = None, metadata: dict[str, Any] | None = None

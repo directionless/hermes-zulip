@@ -67,6 +67,26 @@ def strip_mention(content, me_full_name):
     return _mention_re(me_full_name).sub("", content or "").strip()
 
 
+# A Markdown link to a file uploaded to Zulip: [name](/user_uploads/<realm id>/...), or the same path
+# under the server's full URL. Raw message content (apply_markdown=false) has these.
+_UPLOAD_LINK = re.compile(r"\[([^\]]*)\]\(((?:https?://([^/\s)]+))?(/user_uploads/\d+/[^)\s]+))\)")
+
+
+def upload_links(content, site):
+    """[(name, path)] for each file uploaded to this server and linked in content, once each. Links to
+    other servers are left out: they are not ours to fetch with the bot's key."""
+    site_host = urllib.parse.urlparse(site or "").netloc.lower()
+    links, seen = [], set()
+    for m in _UPLOAD_LINK.finditer(content or ""):
+        name, host, path = m.group(1), m.group(3), m.group(4)
+        if (host and host.lower() != site_host) or path in seen:
+            continue
+        seen.add(path)
+        name = name.strip() or urllib.parse.unquote(path.rsplit("/", 1)[-1])
+        links.append((name, path))
+    return links
+
+
 def _same_email(a, b):
     return (a or "").lower() == (b or "").lower()
 
@@ -155,24 +175,19 @@ class Client:
                 text = text.replace(secret, "***")
         return text
 
-    def _request(self, method, path, params=None, timeout=REQUEST_TIMEOUT):
-        data = None
-        url = self.base_url + path
-        query = urllib.parse.urlencode(params or {})
-        if method == "GET":
-            if query:
-                url += "?" + query
-        else:
-            data = query.encode()
-        req = urllib.request.Request(url, data=data, method=method)  # noqa: S310 - scheme checked in __init__
+    def _new_request(self, method, path, data=None):
+        req = urllib.request.Request(self.base_url + path, data=data, method=method)  # noqa: S310 - scheme checked in __init__
         req.add_header("Authorization", "Basic " + self._auth)
         req.add_header("User-Agent", "hermes-zulip")
         if self.host_header:
             req.add_header("Host", self.host_header)
-        what = f"{method} {path}"
+        return req
+
+    @contextlib.contextmanager
+    def _errors(self, what):
+        """Turn urllib's errors into a ZulipError without the key."""
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - scheme checked in __init__
-                body = resp.read()
+            yield
         except urllib.error.HTTPError as e:
             code = msg = None
             try:
@@ -189,6 +204,19 @@ class Client:
             raise ZulipError(f"{what}: timed out", code="TIMEOUT") from None
         except (urllib.error.URLError, OSError) as e:
             raise ZulipError(self._scrub(f"{what}: {getattr(e, 'reason', e)}")) from None
+
+    def _request(self, method, path, params=None, timeout=REQUEST_TIMEOUT):
+        query = urllib.parse.urlencode(params or {})
+        if method == "GET":
+            req = self._new_request(method, path + ("?" + query if query else ""))
+        else:
+            req = self._new_request(method, path, query.encode())
+        what = f"{method} {path}"
+        with (
+            self._errors(what),
+            urllib.request.urlopen(req, timeout=timeout) as resp,  # noqa: S310 - scheme checked in __init__
+        ):
+            body = resp.read()
         try:
             payload = json.loads(body.decode("utf-8"))
         except ValueError:
@@ -297,6 +325,39 @@ class Client:
             },
         )
         return r.get("id")
+
+    # --- uploads ---
+
+    def download(self, path, max_bytes):
+        """The bytes and content type of a file uploaded to Zulip, from its /user_uploads/ path, with
+        the bot's key. More than max_bytes is a ZulipError with code TOO_LARGE."""
+        if not path.startswith("/user_uploads/"):
+            raise ValueError(f"not an upload path: {path!r}")
+        what = f"GET {path}"
+        opener = urllib.request.build_opener(_SameOriginRedirect)
+        with self._errors(what), opener.open(self._new_request("GET", path), timeout=REQUEST_TIMEOUT) as resp:
+            declared = resp.headers.get("Content-Length", "")
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise ZulipError(f"{what}: larger than {max_bytes} bytes", code="TOO_LARGE")
+            data = resp.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ZulipError(f"{what}: larger than {max_bytes} bytes", code="TOO_LARGE")
+            return data, resp.headers.get_content_type()
+
+
+class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect, but send the key (and the Host override) only to the same host and port.
+    Zulip's S3 backend redirects an upload to a signed S3 URL, which must not get them."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlparse(newurl).scheme not in ("http", "https"):
+            raise urllib.error.HTTPError(newurl, code, f"redirect to a non-HTTP URL: {msg}", headers, fp)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        same_host = urllib.parse.urlparse(newurl).netloc == urllib.parse.urlparse(req.full_url).netloc
+        if new is not None and not same_host:
+            new.remove_header("Authorization")
+            new.remove_header("Host")
+        return new
 
 
 def run_poll_loop(client, deliver, stop, backoff=None):

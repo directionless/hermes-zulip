@@ -77,6 +77,13 @@ Create a bot in Zulip (a generic bot is fine), subscribe it to the channels it s
 - Each channel topic is one shared conversation (chat `stream:<channel>`, `thread_id` the topic). A
   direct message conversation is chat `dm:<emails>`.
 - The sender's name and email go to the agent with each message.
+- Files uploaded to the Zulip server and linked in a message (`/user_uploads/...`) are downloaded
+  with the bot's key into Hermes's media cache. They reach the agent as attachments, so images go to
+  vision; the agent couldn't open the links itself without logging in. As in Hermes's Mattermost
+  adapter, this happens only when the gateway explicitly authorizes the sender, and Hermes's inbound
+  media size cap applies. A file that isn't downloaded (too big, or the request failed) gets a note
+  in the message text. Links to other servers are left alone. If Zulip redirects the download to
+  another host (its S3 backend does), the key is not sent there.
 - Senders that are Zulip bots are marked `is_bot`, so Hermes's bot loop guard applies when two agents
   talk to each other. The plugin reads each user's `is_bot` from `GET /users`, caches it, and refreshes
   when it sees an unknown sender.

@@ -9,11 +9,15 @@ import os
 import sys
 import types
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "zulip"))
+
+
+MAX_MEDIA = 100  # bytes: the stand-in for Hermes's inbound media cap
+ZIP = {"Content-Type": "application/zip"}
 
 
 def _install_stubs():
@@ -71,6 +75,9 @@ def _install_stubs():
         def _mark_disconnected(self):
             self.connected = False
 
+        def _is_sender_authorized(self, user_id, chat_type=None, chat_id=None, **kw):
+            return getattr(self, "authorized", True)
+
     @dataclass
     class MessageEvent:
         text: str
@@ -78,15 +85,29 @@ def _install_stubs():
         source: Any = None
         raw_message: Any = None
         message_id: str | None = None
+        media_urls: list = field(default_factory=list)
+        media_types: list = field(default_factory=list)
         timestamp: Any = None
+
+    cached = []
+
+    def cache_media_bytes(data, mime, *, filename_hint="", kind_hint=None, ext_overrides=None):
+        cached.append((data, mime, filename_hint))
+        return f"/cache/{filename_hint}"
 
     mods = {
         "gateway": types.ModuleType("gateway"),
         "gateway.config": types.SimpleNamespace(Platform=lambda v: v),
         "gateway.platforms": types.ModuleType("gateway.platforms"),
-        "gateway.platforms.base": types.SimpleNamespace(BasePlatformAdapter=Base, SendResult=SendResult),
+        "gateway.platforms.base": types.SimpleNamespace(
+            BasePlatformAdapter=Base, SendResult=SendResult, get_inbound_media_max_bytes=lambda: MAX_MEDIA
+        ),
         "gateway.platforms.event": types.SimpleNamespace(
-            MessageEvent=MessageEvent, MessageType=types.SimpleNamespace(TEXT="text")
+            MessageEvent=MessageEvent,
+            MessageType=types.SimpleNamespace(TEXT="text", PHOTO="photo", VOICE="voice", DOCUMENT="document"),
+        ),
+        "gateway.platforms.media_cache": types.SimpleNamespace(
+            cache_media_bytes=cache_media_bytes, cached=cached
         ),
     }
     for k, v in mods.items():
@@ -99,7 +120,7 @@ import test_zulipapi as t  # noqa: E402
 
 
 class AdapterTest(unittest.TestCase):
-    def run_adapter(self, event_msgs, send_to=None, expect=0):
+    def run_adapter(self, event_msgs, send_to=None, expect=0, files=None, authorized=True):
         s = t.FakeZulip(
             {
                 "/api/v1/users/me": [
@@ -131,6 +152,7 @@ class AdapterTest(unittest.TestCase):
                     (200, {"result": "success", "events": [{"id": 99, "type": "heartbeat"}]}),
                 ],
                 "/api/v1/messages": [(200, {"result": "success", "id": 5})],
+                **(files or {}),
             }
         )
         self.addCleanup(s.close)
@@ -143,6 +165,7 @@ class AdapterTest(unittest.TestCase):
 
         async def go():
             a = adapter.ZulipAdapter(types.SimpleNamespace(extra={}))
+            a.authorized = authorized
             self.assertTrue(await a.connect())
             for _ in range(100):
                 if len(a.handled) >= expect:
@@ -188,6 +211,40 @@ class AdapterTest(unittest.TestCase):
         (_, r), s = self.run_adapter([], send_to=("dm:a@example.com,b@example.com", "yo", None))
         posts = [q for q in s.requests if q["path"] == "/api/v1/messages"]
         self.assertEqual(posts[-1]["params"]["type"], "direct")
+
+    def test_uploads_are_downloaded(self):
+        sys.modules["gateway.platforms.media_cache"].cached.clear()
+        files = {
+            "/user_uploads/2/ab/pic.png": [(200, b"png!", {"Content-Type": "image/png"})],
+            "/user_uploads/2/cd/notes.txt": [(200, b"text", {"Content-Type": "text/plain"})],
+            "/user_uploads/2/ef/huge.bin": [(200, b"x" * (MAX_MEDIA + 1), ZIP)],
+        }
+        content = (
+            "look [pic.png](/user_uploads/2/ab/pic.png) [notes.txt](/user_uploads/2/cd/notes.txt) "
+            "[huge.bin](/user_uploads/2/ef/huge.bin) [gone.png](/user_uploads/2/zz/gone.png)"
+        )
+        (a, _), s = self.run_adapter([t.dm(content=content)], expect=1, files=files)
+        (e,) = a.handled
+        self.assertEqual(e.media_urls, ["/cache/pic.png", "/cache/notes.txt"])
+        self.assertEqual(e.media_types, ["image/png", "text/plain"])
+        self.assertEqual(e.message_type, "photo")
+        self.assertIn("[Attachment 'huge.bin' was not downloaded: over the 0.0001 MB limit.]", e.text)
+        self.assertIn("[Attachment 'gone.png' was not downloaded: download failed.]", e.text)
+        cached = sys.modules["gateway.platforms.media_cache"].cached
+        self.assertEqual(cached[0], (b"png!", "image/png", "pic.png"))
+        fetched = [r for r in s.requests if r["path"].startswith("/user_uploads/")]
+        self.assertTrue(all(r["auth"] and r["host"] == "chat.example.com" for r in fetched))
+
+    def test_uploads_not_downloaded_unless_authorized(self):
+        files = {"/user_uploads/2/ab/pic.png": [(200, b"png!", {"Content-Type": "image/png"})]}
+        content = "look [pic.png](/user_uploads/2/ab/pic.png)"
+        for authorized in (None, False):
+            (a, _), s = self.run_adapter(
+                [t.dm(content=content)], expect=1, files=files, authorized=authorized
+            )
+            self.assertEqual(a.handled[0].media_urls, [])
+            self.assertEqual(a.handled[0].message_type, "text")
+            self.assertFalse([r for r in s.requests if r["path"].startswith("/user_uploads/")])
 
     def test_missing_config_is_fatal_not_retryable(self):
         for k in ("ZULIP_SITE", "ZULIP_EMAIL", "ZULIP_API_KEY", "ZULIP_API_URL"):

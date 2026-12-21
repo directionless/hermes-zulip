@@ -75,6 +75,26 @@ class MessageRulesTest(unittest.TestCase):
         self.assertEqual(len(zulipapi.clip_topic("x" * 100)), 60)
         self.assertLessEqual(len(zulipapi.clip_topic("é" * 100)), 60)
 
+    def test_upload_links(self):
+        site = "https://chat.example.com"
+        content = (
+            "see [report.pdf](/user_uploads/2/ab/cd/report.pdf) and "
+            "[pic](https://chat.example.com/user_uploads/2/ef/pic%201.png), again "
+            "[report.pdf](/user_uploads/2/ab/cd/report.pdf), "
+            "[](/user_uploads/2/gh/notes%20v2.txt), "
+            "[elsewhere](https://evil.example.net/user_uploads/2/x/y.png), "
+            "[temp](/user_uploads/temporary/abc/z.png), [web](https://example.org/a.png)"
+        )
+        self.assertEqual(
+            zulipapi.upload_links(content, site),
+            [
+                ("report.pdf", "/user_uploads/2/ab/cd/report.pdf"),
+                ("pic", "/user_uploads/2/ef/pic%201.png"),
+                ("notes v2.txt", "/user_uploads/2/gh/notes%20v2.txt"),
+            ],
+        )
+        self.assertEqual(zulipapi.upload_links("", site), [])
+
     def test_chat_id_roundtrip(self):
         cid = zulipapi.chat_id_for(chan(channel="a:b"), ME)
         self.assertEqual(zulipapi.parse_chat_id(cid), ("stream", "a:b"))
@@ -83,8 +103,9 @@ class MessageRulesTest(unittest.TestCase):
 
 
 class FakeZulip:
-    """A scripted Zulip server on 127.0.0.1. responses: path -> list of (status, body), consumed in
-    order; the last one repeats."""
+    """A scripted Zulip server on 127.0.0.1. responses: path -> list of (status, body) or
+    (status, body, headers), consumed in order; the last one repeats. A bytes body is sent as is
+    (an uploaded file), anything else as JSON."""
 
     def __init__(self, responses):
         self.responses = {k: list(v) for k, v in responses.items()}
@@ -110,10 +131,12 @@ class FakeZulip:
                     }
                 )
                 queue = outer.responses.get(u.path, [(404, {"result": "error", "msg": "nope"})])
-                status, payload = queue.pop(0) if len(queue) > 1 else queue[0]
-                data = json.dumps(payload).encode()
+                status, payload, *headers = queue.pop(0) if len(queue) > 1 else queue[0]
+                headers = {"Content-Type": "application/json", **(headers[0] if headers else {})}
+                data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                for k, v in headers.items():
+                    self.send_header(k, v)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -253,6 +276,48 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(b["params"]["type"], "direct")
         self.assertEqual(json.loads(b["params"]["to"]), ["a@example.com", "b@example.com"])
         self.assertTrue(a["auth"].startswith("Basic "))
+
+    def test_download(self):
+        path = "/user_uploads/2/ab/pic.png"
+        s = self.fake({path: [(200, b"\x89PNG-bytes", {"Content-Type": "image/png"})]})
+        c = zulipapi.Client.for_site("https://chat.example.com", s.url, ME, API_KEY)
+        self.assertEqual(c.download(path, 1000), (b"\x89PNG-bytes", "image/png"))
+        self.assertTrue(s.requests[0]["auth"].startswith("Basic "))
+        self.assertEqual(s.requests[0]["host"], "chat.example.com")
+        with self.assertRaises(zulipapi.ZulipError) as cm:
+            c.download(path, 5)
+        self.assertEqual(cm.exception.code, "TOO_LARGE")
+        with self.assertRaises(ValueError):
+            c.download("/api/v1/users", 1000)
+
+    def test_download_errors_carry_status(self):
+        s = self.fake({})  # every path is a 404
+        c = zulipapi.Client(s.url, ME, API_KEY)
+        with self.assertRaises(zulipapi.ZulipError) as cm:
+            c.download("/user_uploads/2/ab/gone.png", 1000)
+        self.assertEqual(cm.exception.status, 404)
+
+    def test_download_redirect_elsewhere_drops_key(self):
+        # Zulip's S3 backend redirects to a signed URL on another host
+        s3 = self.fake({"/bucket/pic.png": [(200, b"bytes", {"Content-Type": "image/png"})]})
+        z = self.fake({"/user_uploads/2/ab/pic.png": [(302, b"", {"Location": s3.url + "/bucket/pic.png"})]})
+        c = zulipapi.Client.for_site("https://chat.example.com", z.url, ME, API_KEY)
+        self.assertEqual(c.download("/user_uploads/2/ab/pic.png", 1000), (b"bytes", "image/png"))
+        self.assertTrue(z.requests[0]["auth"])
+        self.assertIsNone(s3.requests[0]["auth"])
+        self.assertNotEqual(s3.requests[0]["host"], "chat.example.com")
+
+    def test_download_redirect_same_host_keeps_key(self):
+        z = self.fake(
+            {
+                "/user_uploads/2/ab/pic.png": [(302, b"", {"Location": "/user_uploads/2/ab/real.png"})],
+                "/user_uploads/2/ab/real.png": [(200, b"bytes", {"Content-Type": "image/png"})],
+            }
+        )
+        c = zulipapi.Client.for_site("https://chat.example.com", z.url, ME, API_KEY)
+        c.download("/user_uploads/2/ab/pic.png", 1000)
+        self.assertTrue(z.requests[1]["auth"])
+        self.assertEqual(z.requests[1]["host"], "chat.example.com")
 
 
 class PollLoopTest(unittest.TestCase):
