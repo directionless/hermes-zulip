@@ -88,6 +88,17 @@ def _install_stubs():
         media_urls: list = field(default_factory=list)
         media_types: list = field(default_factory=list)
         timestamp: Any = None
+        reply_expected: bool | None = None
+
+    class ThreadParticipationTracker:  # in memory; Hermes's persists to a file
+        def __init__(self, platform_name):
+            self.threads = set()
+
+        def __contains__(self, thread_id):
+            return thread_id in self.threads
+
+        async def mark_async(self, thread_id):
+            self.threads.add(thread_id)
 
     cached = []
 
@@ -105,6 +116,9 @@ def _install_stubs():
         "gateway.platforms.event": types.SimpleNamespace(
             MessageEvent=MessageEvent,
             MessageType=types.SimpleNamespace(TEXT="text", PHOTO="photo", VOICE="voice", DOCUMENT="document"),
+        ),
+        "gateway.platforms.helpers": types.SimpleNamespace(
+            ThreadParticipationTracker=ThreadParticipationTracker
         ),
         "gateway.platforms.media_cache": types.SimpleNamespace(
             cache_media_bytes=cache_media_bytes, cached=cached
@@ -211,6 +225,34 @@ class AdapterTest(unittest.TestCase):
         (_, r), s = self.run_adapter([], send_to=("dm:a@example.com,b@example.com", "yo", None))
         posts = [q for q in s.requests if q["path"] == "/api/v1/messages"]
         self.assertEqual(posts[-1]["params"]["type"], "direct")
+
+    def test_followups_in_a_mentioned_topic(self):
+        def robot(content):  # another agent: a bot, user 9
+            return {**t.chan(content=content, topic="plans", sender="robot@example.com"), "sender_id": 9}
+
+        mention = t.chan(content=f"@**{t.ME_NAME}** look at this", topic="Plans")
+        (a, _), _ = self.run_adapter(
+            [
+                t.chan(content="before the mention", topic="plans"),
+                mention,
+                t.chan(content="and also this", topic="plans"),  # topics compare without case
+                t.chan(content="other topic", topic="lunch"),
+                robot(content="from another agent"),
+                t.chan(content="my own reply", topic="plans", sender=t.ME),
+                {**t.chan(content="same topic, other channel", topic="plans"), "display_recipient": "ops"},
+                robot(content=f"@**{t.ME_NAME}** you too"),
+            ],
+            expect=3,
+        )
+        got = [(e.text, e.reply_expected, e.source.thread_id) for e in a.handled]
+        self.assertEqual(
+            got,
+            [
+                ("look at this", None, "Plans"),
+                ("and also this", False, "plans"),
+                ("you too", None, "plans"),
+            ],
+        )
 
     def test_uploads_are_downloaded(self):
         sys.modules["gateway.platforms.media_cache"].cached.clear()

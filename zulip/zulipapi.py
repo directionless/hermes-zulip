@@ -102,6 +102,24 @@ def should_handle(msg, me_email, me_full_name):
     return False
 
 
+def topic_key(msg):
+    """A key for a channel message's topic, to remember it by: the channel's id (it survives a rename)
+    and the topic, lowercased as Zulip compares topics. None for a DM."""
+    if msg.get("type") != "stream":
+        return None
+    channel = msg.get("stream_id") or msg.get("display_recipient")
+    return f"{channel}:{clip_topic(msg.get('subject', '')).lower()}"
+
+
+def is_followup(msg, me_email, followed):
+    """A channel message without a mention in a topic the bot follows (a topic it was @-mentioned in).
+    Never its own. followed is anything that supports `in`."""
+    if _same_email(msg.get("sender_email"), me_email):
+        return False
+    key = topic_key(msg)
+    return key is not None and key in followed
+
+
 def _dm_others(msg, me_email):
     emails = {
         r["email"] for r in msg.get("display_recipient") or [] if not _same_email(r.get("email"), me_email)

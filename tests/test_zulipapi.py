@@ -75,6 +75,15 @@ class MessageRulesTest(unittest.TestCase):
         self.assertEqual(len(zulipapi.clip_topic("x" * 100)), 60)
         self.assertLessEqual(len(zulipapi.clip_topic("é" * 100)), 60)
 
+    def test_followup(self):
+        followed = {zulipapi.topic_key(chan(topic="plans"))}
+        self.assertTrue(zulipapi.is_followup(chan(topic="PLANS"), ME, followed))
+        self.assertFalse(zulipapi.is_followup(chan(topic="lunch"), ME, followed))
+        self.assertFalse(zulipapi.is_followup(chan(topic="plans", sender=ME), ME, followed))
+        self.assertFalse(zulipapi.is_followup(dm(), ME, followed))
+        # the channel's id, when there is one, so a renamed channel keeps its topics
+        self.assertEqual(zulipapi.topic_key({**chan(topic="Plans"), "stream_id": 12}), "12:plans")
+
     def test_upload_links(self):
         site = "https://chat.example.com"
         content = (

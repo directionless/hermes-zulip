@@ -18,6 +18,7 @@ from typing import Any
 from gateway.config import Platform
 from gateway.platforms.base import BasePlatformAdapter, SendResult, get_inbound_media_max_bytes
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.helpers import ThreadParticipationTracker
 from gateway.platforms.media_cache import cache_media_bytes
 
 try:
@@ -74,6 +75,9 @@ class ZulipAdapter(BasePlatformAdapter):
         self._consumer: asyncio.Task | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # Topics the bot was @-mentioned in, where people may then talk to it without a mention.
+        # Kept in $HERMES_HOME/zulip_threads.json, so a restart doesn't forget them.
+        self._topics = ThreadParticipationTracker("zulip")
 
     @property
     def name(self) -> str:
@@ -154,10 +158,19 @@ class ZulipAdapter(BasePlatformAdapter):
                 )
 
     async def _on_message(self, msg: dict[str, Any]) -> None:
-        if not self._message_handler or not zulipapi.should_handle(msg, self._me_email, self._me_name):
+        if not self._message_handler:
+            return
+        mentioned = zulipapi.should_handle(msg, self._me_email, self._me_name)
+        followup = not mentioned and zulipapi.is_followup(msg, self._me_email, self._topics)
+        if not (mentioned or followup):
             return
         email = msg.get("sender_email", "")
         is_bot = await asyncio.to_thread(self._client.is_bot, msg.get("sender_id"), email)
+        if followup and is_bot:
+            # Other agents still @-mention: two bots following one topic would answer each other forever.
+            return
+        if mentioned and msg.get("type") == "stream":
+            await self._topics.mark_async(zulipapi.topic_key(msg))
         text = msg.get("content", "")
         if msg.get("type") == "stream":
             text = zulipapi.strip_mention(text, self._me_name)
@@ -196,6 +209,8 @@ class ZulipAdapter(BasePlatformAdapter):
                 media_urls=media_urls,
                 media_types=media_types,
                 timestamp=datetime.datetime.now(),
+                # A follow-up may be people talking to each other: the agent may stay silent.
+                reply_expected=False if followup else None,
             )
         )
 
