@@ -100,7 +100,9 @@ Create a bot in Zulip (a generic bot is fine), subscribe it to the channels it s
   in the message text. Links to other servers are left alone. If Zulip redirects the download to
   another host (its S3 backend does), the key is not sent there.
 - Senders that are Zulip bots are marked `is_bot`, so Hermes's bot loop guard applies when two agents
-  talk to each other. The plugin reads each user's `is_bot` from `GET /users`, caches it, and refreshes
+  talk to each other. Incoming-webhook bots (Alertmanager, CI) are not: they only post and can't
+  read, so they can't be in a loop, and a burst of alerts mustn't trip the guard. Post alerts with an
+  incoming-webhook bot for that reason; a generic bot's burst is rate-limited like any agent's. The plugin reads each user's `is_bot` from `GET /users`, caches it, and refreshes
   when it sees an unknown sender.
 - Network errors back off from 1 s doubling to 60 s. If the event queue expires, a new one is registered;
   messages sent during the gap are not replayed. The API key never appears in logs or error messages.

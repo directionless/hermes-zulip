@@ -149,6 +149,8 @@ class AdapterTest(unittest.TestCase):
                             "members": [
                                 {"user_id": 7, "email": "alice@example.com", "is_bot": False},
                                 {"user_id": 9, "email": "robot@example.com", "is_bot": True},
+                                # an incoming-webhook bot (bot_type 2), as Alertmanager posts with
+                                {"user_id": 11, "email": "am-bot@example.com", "is_bot": True, "bot_type": 2},
                             ],
                         },
                     )
@@ -265,22 +267,29 @@ class AdapterTest(unittest.TestCase):
 
         (a, _), _ = self.run_adapter(
             [
-                alerts("[FIRING:1] DiskFull", sender="robot@example.com", sender_id=9),  # Alertmanager: a bot
+                alerts("[FIRING:1] DiskFull", sender="am-bot@example.com", sender_id=11),  # Alertmanager
+                alerts("on it", sender="robot@example.com", sender_id=9),  # another agent
                 alerts("anyone seeing this?"),  # a person, no mention
                 alerts("my triage", sender=t.ME),  # its own reply
                 t.chan(content="unwatched", channel="lab"),
                 alerts(f"@**{t.ME_NAME}** look"),
             ],
-            expect=3,
+            expect=4,
             watch="Alerts",
         )
-        got = [(e.text, e.reply_expected, e.source.chat_id, e.source.thread_id) for e in a.handled]
+        got = [
+            (e.text, e.reply_expected, e.source.chat_id, e.source.thread_id, e.source.is_bot)
+            for e in a.handled
+        ]
         self.assertEqual(
             got,
             [
-                ("[FIRING:1] DiskFull", False, "stream:alerts", "DiskFull"),
-                ("anyone seeing this?", False, "stream:alerts", "DiskFull"),
-                ("look", None, "stream:alerts", "DiskFull"),  # a mention still expects a reply
+                # A webhook bot can't read, so it can't be in a loop: not is_bot, so a burst of alerts
+                # doesn't trip Hermes's bot loop guard. Another agent's bot still is.
+                ("[FIRING:1] DiskFull", False, "stream:alerts", "DiskFull", False),
+                ("on it", False, "stream:alerts", "DiskFull", True),
+                ("anyone seeing this?", False, "stream:alerts", "DiskFull", False),
+                ("look", None, "stream:alerts", "DiskFull", False),  # a mention still expects a reply
             ],
         )
 

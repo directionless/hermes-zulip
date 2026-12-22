@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 TOPIC_MAX = 60
 POLL_TIMEOUT = 90  # seconds; Zulip long-polls and sends heartbeats about every 50 s
 REQUEST_TIMEOUT = 30
+INCOMING_WEBHOOK_BOT = 2  # Zulip's bot_type for a bot that only posts
 
 
 class ZulipError(Exception):
@@ -277,15 +278,18 @@ class Client:
             return self._users_by_email.get((email or "").lower())
 
     def is_bot(self, user_id=None, email=None):
-        """Whether a sender is a Zulip bot. Users are cached; an unknown sender refreshes the cache
-        (at most once per refresh_min_interval) and is otherwise taken to be a person."""
+        """Whether a sender is a Zulip bot that could be in a loop with the agent. An incoming-webhook
+        bot (bot_type 2: Alertmanager, CI) only posts and can't read, so it counts as a person, and a
+        burst of its messages doesn't trip Hermes's bot loop guard. Users are cached; an unknown
+        sender refreshes the cache (at most once per refresh_min_interval) and is otherwise taken to
+        be a person."""
         user = self._lookup(user_id, email)
         if user is None:
             now = time.monotonic()
             if self._users_refreshed is None or now - self._users_refreshed >= self._refresh_min_interval:
                 self.refresh_users()
                 user = self._lookup(user_id, email)
-        return bool(user and user.get("is_bot"))
+        return bool(user and user.get("is_bot") and user.get("bot_type") != INCOMING_WEBHOOK_BOT)
 
     # --- events ---
 
