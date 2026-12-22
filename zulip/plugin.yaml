@@ -25,3 +25,7 @@ optional_env:
     description: "Where to connect, if not ZULIP_SITE (sends the Host header of ZULIP_SITE)"
     prompt: "API URL (optional)"
     password: false
+  - name: ZULIP_WATCH_CHANNELS
+    description: "Comma-separated channels whose every message reaches the agent, without a mention"
+    prompt: "Watched channels (optional)"
+    password: false

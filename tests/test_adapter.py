@@ -134,7 +134,7 @@ import test_zulipapi as t  # noqa: E402
 
 
 class AdapterTest(unittest.TestCase):
-    def run_adapter(self, event_msgs, send_to=None, expect=0, files=None, authorized=True):
+    def run_adapter(self, event_msgs, send_to=None, expect=0, files=None, authorized=True, watch=""):
         s = t.FakeZulip(
             {
                 "/api/v1/users/me": [
@@ -175,6 +175,7 @@ class AdapterTest(unittest.TestCase):
             ZULIP_EMAIL=t.ME,
             ZULIP_API_KEY=t.API_KEY,
             ZULIP_API_URL=s.url,
+            ZULIP_WATCH_CHANNELS=watch,
         )
 
         async def go():
@@ -254,6 +255,32 @@ class AdapterTest(unittest.TestCase):
                 ("(not addressed to you) and also this", False, "plans"),
                 ("(not addressed to you) from another agent", False, "plans"),
                 ("you too", False, "plans"),  # from a bot: it may stay silent
+            ],
+        )
+
+    def test_watched_channel(self):
+        def alerts(content, sender="alice@example.com", sender_id=7):
+            msg = t.chan(content=content, topic="DiskFull", channel="alerts", sender=sender)
+            return {**msg, "sender_id": sender_id}
+
+        (a, _), _ = self.run_adapter(
+            [
+                alerts("[FIRING:1] DiskFull", sender="robot@example.com", sender_id=9),  # Alertmanager: a bot
+                alerts("anyone seeing this?"),  # a person, no mention
+                alerts("my triage", sender=t.ME),  # its own reply
+                t.chan(content="unwatched", channel="lab"),
+                alerts(f"@**{t.ME_NAME}** look"),
+            ],
+            expect=3,
+            watch="Alerts",
+        )
+        got = [(e.text, e.reply_expected, e.source.chat_id, e.source.thread_id) for e in a.handled]
+        self.assertEqual(
+            got,
+            [
+                ("[FIRING:1] DiskFull", False, "stream:alerts", "DiskFull"),
+                ("anyone seeing this?", False, "stream:alerts", "DiskFull"),
+                ("look", None, "stream:alerts", "DiskFull"),  # a mention still expects a reply
             ],
         )
 

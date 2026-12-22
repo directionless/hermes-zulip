@@ -1,6 +1,7 @@
 """Zulip platform adapter for Hermes Agent: thin glue over zulipapi.py.
 
-Env: ZULIP_SITE, ZULIP_EMAIL, ZULIP_API_KEY, and optionally ZULIP_API_URL. Who may talk to the
+Env: ZULIP_SITE, ZULIP_EMAIL, ZULIP_API_KEY, and optionally ZULIP_API_URL and ZULIP_WATCH_CHANNELS
+(channels whose every message reaches the agent). Who may talk to the
 agent is left to Hermes's GATEWAY_* settings.
 
 Sessions: a channel message is chat "stream:<channel>" with the topic as thread_id (chat_type
@@ -54,6 +55,7 @@ def _settings(config) -> dict[str, str]:
         "email": _env("ZULIP_EMAIL") or str(extra.get("email", "")),
         "api_url": _env("ZULIP_API_URL") or str(extra.get("api_url", "")),
         "api_key": _env("ZULIP_API_KEY"),
+        "watch": _env("ZULIP_WATCH_CHANNELS"),
     }
 
 
@@ -71,6 +73,7 @@ class ZulipAdapter(BasePlatformAdapter):
     def __init__(self, config, **kwargs):
         super().__init__(config=config, platform=Platform("zulip"))
         self._settings = _settings(config)
+        self._watched = zulipapi.parse_channels(self._settings["watch"])
         self._client: zulipapi.Client | None = None
         self._me_email = ""
         self._me_name = ""
@@ -164,8 +167,9 @@ class ZulipAdapter(BasePlatformAdapter):
         if not self._message_handler:
             return
         mentioned = zulipapi.should_handle(msg, self._me_email, self._me_name)
-        followup = not mentioned and zulipapi.is_followup(msg, self._me_email, self._topics)
-        if not (mentioned or followup):
+        watched = not mentioned and zulipapi.is_watched(msg, self._me_email, self._watched)
+        followup = not (mentioned or watched) and zulipapi.is_followup(msg, self._me_email, self._topics)
+        if not (mentioned or watched or followup):
             return
         email = msg.get("sender_email", "")
         is_bot = await asyncio.to_thread(self._client.is_bot, msg.get("sender_id"), email)
@@ -214,8 +218,9 @@ class ZulipAdapter(BasePlatformAdapter):
                 # The agent may stay silent ([SILENT]) on a follow-up, which may be others talking
                 # among themselves, and on anything from another bot: agents may talk as long as they
                 # like, and each decides when it's done. A person who @-mentions or DMs it gets
-                # Hermes's notice if it says nothing.
-                reply_expected=False if (followup or is_bot) else None,
+                # Hermes's notice if it says nothing. A watched channel's messages (alerts, say) aren't
+                # addressed to it either.
+                reply_expected=False if (followup or watched or is_bot) else None,
             )
         )
 

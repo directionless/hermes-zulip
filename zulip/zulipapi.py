@@ -102,6 +102,20 @@ def should_handle(msg, me_email, me_full_name):
     return False
 
 
+def parse_channels(value):
+    """Channel names from a comma-separated setting: trimmed, empties dropped, casefolded (Zulip
+    compares channel names without case)."""
+    return frozenset(n.strip().casefold() for n in (value or "").split(",") if n.strip())
+
+
+def is_watched(msg, me_email, watched):
+    """A channel message in one of the watched channels (casefolded names, see parse_channels).
+    Never its own."""
+    if _same_email(msg.get("sender_email"), me_email) or msg.get("type") != "stream":
+        return False
+    return str(msg.get("display_recipient", "")).casefold() in watched
+
+
 def topic_key(msg):
     """A key for a channel message's topic, to remember it by: the channel's id (it survives a rename)
     and the topic, lowercased as Zulip compares topics. None for a DM."""

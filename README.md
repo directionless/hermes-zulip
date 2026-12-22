@@ -66,6 +66,7 @@ Create a bot in Zulip (a generic bot is fine), subscribe it to the channels it s
 | `ZULIP_EMAIL` | Required. The bot's email address. |
 | `ZULIP_API_KEY` | Required. The bot's API key. |
 | `ZULIP_API_URL` | Optional. Where to connect, if not `ZULIP_SITE`. When it differs, every request carries `Host:` set to `ZULIP_SITE`'s host, so a client can reach Zulip through an internal address (for example a Kubernetes Service) while Zulip still sees its public name. |
+| `ZULIP_WATCH_CHANNELS` | Optional. Comma-separated channel names (case doesn't matter). Every message in these reaches the agent, not just mentions. Subscribe the bot to them. |
 
 ## Behaviour
 
@@ -82,7 +83,10 @@ Create a bot in Zulip (a generic bot is fine), subscribe it to the channels it s
   (`gateway.bot_loop_guard` in `config.yaml`) still applies on top; its defaults end agent
   conversations after one exchange (`bot_replies_expect_reply: false`) or four hops (`max_hops`). Followed topics
   are kept in `$HERMES_HOME/zulip_threads.json` (the most recent 500), keyed by channel id and topic.
-  Other channel messages without a mention are ignored.
+  Other messages without a mention, in channels it doesn't watch, are ignored.
+- Every message in a watched channel (`ZULIP_WATCH_CHANNELS`) reaches the agent without a mention and
+  without the `(not addressed to you)` prefix: an alerts channel, say. It may stay silent on them
+  (`reply_expected=False`), and its own messages there are ignored, so its replies don't loop back.
 - A reply goes to the same topic, or to the same direct message conversation. Topics are clipped to
   Zulip's 60 characters, and long replies are split into several messages.
 - Each channel topic is one shared conversation (chat `stream:<channel>`, `thread_id` the topic). A

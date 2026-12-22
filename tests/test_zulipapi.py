@@ -44,6 +44,17 @@ class MessageRulesTest(unittest.TestCase):
     def test_dm_is_handled(self):
         self.assertTrue(zulipapi.should_handle(dm(), ME, ME_NAME))
 
+    def test_parse_channels(self):
+        self.assertEqual(zulipapi.parse_channels(" Alerts , ,deploys"), frozenset({"alerts", "deploys"}))
+        self.assertEqual(zulipapi.parse_channels(""), frozenset())
+
+    def test_is_watched(self):
+        w = frozenset({"alerts"})
+        self.assertTrue(zulipapi.is_watched(chan(channel="Alerts"), ME, w))
+        self.assertFalse(zulipapi.is_watched(chan(channel="lab"), ME, w))
+        self.assertFalse(zulipapi.is_watched(chan(channel="alerts", sender=ME), ME, w))  # never its own
+        self.assertFalse(zulipapi.is_watched(dm(), ME, w))
+
     def test_ignores_own_message(self):
         self.assertFalse(zulipapi.should_handle(dm(sender=ME), ME, ME_NAME))
         self.assertFalse(zulipapi.should_handle(chan(content=f"@**{ME_NAME}** x", sender=ME), ME, ME_NAME))
